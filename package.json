@@ -1,6 +1,6 @@
 {
   "name": "tasmota-tools",
-  "version": "0.1.0",
+  "version": "0.0.0-development",
   "description": "Find Tasmota devices on the local network and calibrate their voltage readings",
   "private": true,
   "license": "MIT",
@@ -15,6 +15,8 @@
   },
   "scripts": {
     "tasmota": "node src/cli.ts",
+    "build": "rolldown src/cli.ts --file dist/tasmota-tools.mjs --format esm --platform node",
+    "release": "semantic-release",
     "lint": "biome check .",
     "format": "biome check --write .",
     "typecheck": "tsc",
@@ -22,7 +24,13 @@
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.12",
+    "@semantic-release/commit-analyzer": "^14.0.0",
+    "@semantic-release/github": "^13.0.2",
+    "@semantic-release/release-notes-generator": "^15.0.1",
     "@types/node": "^26.6.12",
+    "conventional-changelog-conventionalcommits": "^10.4.3",
+    "rolldown": "^1.6.0",
+    "semantic-release": "^26.0.3",
     "typescript": "^7.1.2"
   }
 }

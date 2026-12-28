@@ -1,4 +1,5 @@
 node_modules/
+dist/
 coverage/
 # Contains device names, IP and MAC addresses
 backups/
