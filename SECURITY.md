@@ -2,7 +2,7 @@
 
 ## Supported Versions
 
-There are no published releases yet. Fixes go into the `main` branch, and only its latest state is supported.
+Only the [latest release](https://github.com/yedoma-labs/tasmota-tools/releases/latest) receives fixes.
 
 ## Reporting a Vulnerability
 

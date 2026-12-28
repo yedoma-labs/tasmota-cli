@@ -2,7 +2,18 @@
 
 Find Tasmota devices on your local network and calibrate their voltage readings with `VoltageSet`. No runtime dependencies, requires Node 24 or later.
 
+## Download
+
+Every [release](https://github.com/yedoma-labs/tasmota-tools/releases/latest) contains a single file that only needs Node 24 or later:
+
+```sh
+curl -fLO https://github.com/yedoma-labs/tasmota-tools/releases/latest/download/tasmota-tools.mjs
+node tasmota-tools.mjs --help
+```
+
 ## Usage
+
+To run it from source:
 
 ```sh
 git clone https://github.com/yedoma-labs/tasmota-tools.git
@@ -48,7 +59,9 @@ Relays are never switched. The exit code is 1 if a device failed or is locked, a
 pnpm lint && pnpm typecheck && pnpm test
 ```
 
-The tests run against a simulated Tasmota server, so no real devices are needed. Commits follow [Conventional Commits](https://www.conventionalcommits.org).
+The tests run against a simulated Tasmota server, so no real devices are needed.
+
+Commits follow [Conventional Commits](https://www.conventionalcommits.org). Every push to `main` that passes the checks is released automatically: `fix` and `perf` raise the patch version, `feat` the minor version and breaking changes the major version. Other types do not trigger a release.
 
 ## License
 
