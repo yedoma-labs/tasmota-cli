@@ -1,0 +1,35 @@
+# Security Policy
+
+## Supported Versions
+
+There are no published releases yet. Fixes go into the `main` branch, and only its latest state is supported.
+
+## Reporting a Vulnerability
+
+Please report security issues privately with the ["Report a vulnerability"](https://github.com/yedoma-labs/tasmota-tools/security/advisories/new) form on GitHub. Do not open a public issue for security problems.
+
+Please include:
+
+- a description of the vulnerability
+- steps to reproduce it
+- the potential impact
+- a suggested fix, if you have one
+
+Remove passwords, IP and MAC addresses and Wi-Fi names from logs and backup files before you attach them.
+
+Vulnerabilities in the Tasmota firmware itself belong to the [Tasmota project](https://github.com/arendst/Tasmota).
+
+## Security Model
+
+`tasmota-tools` is a command line tool for a local network that you own and trust.
+
+- **Changes to devices:** `scan` and `calibrate --dry-run` only read. `calibrate` and `restore` only change the voltage calibration. No command switches relays.
+- **Backups:** `calibrate` saves the old calibration before it changes the first device. `restore` checks the MAC address first, so a backup is not written to a different device by accident.
+- **Credentials:** the web password is read from environment variables, is never written to backups, and is only sent to hosts that ask for it the way Tasmota does. HTTP redirects are not followed.
+- **Dependencies:** there are no runtime dependencies.
+
+## Known Limitations
+
+- **No encryption:** the Tasmota HTTP API uses plain HTTP and takes the password as part of the URL. Anyone who can read the network traffic can see it.
+- **No device authentication:** a malicious host on the network can pretend to be a Tasmota device and ask for the password. On networks you do not fully trust, do not set `TASMOTA_PASSWORD`.
+- **Backups contain network details:** the files in `backups/` list device names, IP and MAC addresses. Git ignores this folder, but take care when you share the files.
