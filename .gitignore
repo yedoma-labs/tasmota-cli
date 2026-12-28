@@ -1,0 +1,7 @@
+node_modules/
+coverage/
+# Contains device names, IP and MAC addresses
+backups/
+.env
+.DS_Store
+*.log

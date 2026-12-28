@@ -1,0 +1,28 @@
+{
+  "name": "tasmota-tools",
+  "version": "0.1.0",
+  "description": "Find Tasmota devices on the local network and calibrate their voltage readings",
+  "private": true,
+  "license": "MIT",
+  "author": "yedoma-labs",
+  "type": "module",
+  "packageManager": "pnpm@12.31.0",
+  "engines": {
+    "node": ">=24"
+  },
+  "bin": {
+    "tasmota-tools": "./src/cli.ts"
+  },
+  "scripts": {
+    "tasmota": "node src/cli.ts",
+    "lint": "biome check .",
+    "format": "biome check --write .",
+    "typecheck": "tsc",
+    "test": "node --test --experimental-test-coverage --test-coverage-include='src/**' --test-coverage-lines=90 --test-coverage-functions=90 --test-coverage-branches=85 'test/**/*.test.ts'"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.12",
+    "@types/node": "^26.6.12",
+    "typescript": "^7.1.2"
+  }
+}
