@@ -2,11 +2,11 @@
 
 ## Supported Versions
 
-Only the [latest release](https://github.com/yedoma-labs/tasmota-tools/releases/latest) receives fixes.
+Only the [latest release](https://github.com/yedoma-labs/tasmota-cli/releases/latest) receives fixes.
 
 ## Reporting a Vulnerability
 
-Please report security issues privately with the ["Report a vulnerability"](https://github.com/yedoma-labs/tasmota-tools/security/advisories/new) form on GitHub. Do not open a public issue for security problems.
+Please report security issues privately with the ["Report a vulnerability"](https://github.com/yedoma-labs/tasmota-cli/security/advisories/new) form on GitHub. Do not open a public issue for security problems.
 
 Please include:
 
@@ -21,7 +21,7 @@ Vulnerabilities in the Tasmota firmware itself belong to the [Tasmota project](h
 
 ## Security Model
 
-`tasmota-tools` is a command line tool for a local network that you own and trust.
+`tasmota-cli` is a command line tool for a local network that you own and trust.
 
 - **Changes to devices:** `scan` and `calibrate --dry-run` only read. `calibrate` and `restore` only change the voltage calibration. No command switches relays.
 - **Backups:** `calibrate` saves the old calibration before it changes the first device. `restore` checks the MAC address first, so a backup is not written to a different device by accident.

@@ -1,14 +1,14 @@
-# tasmota-tools
+# tasmota-cli
 
 Find Tasmota devices on your local network and calibrate their voltage readings with `VoltageSet`. No runtime dependencies, requires Node 24 or later.
 
 ## Download
 
-Every [release](https://github.com/yedoma-labs/tasmota-tools/releases/latest) contains a single file that only needs Node 24 or later:
+Every [release](https://github.com/yedoma-labs/tasmota-cli/releases/latest) contains a single file that only needs Node 24 or later:
 
 ```sh
-curl -fLO https://github.com/yedoma-labs/tasmota-tools/releases/latest/download/tasmota-tools.mjs
-node tasmota-tools.mjs --help
+curl -fLO https://github.com/yedoma-labs/tasmota-cli/releases/latest/download/tasmota-cli.mjs
+node tasmota-cli.mjs --help
 ```
 
 ## Usage
@@ -16,8 +16,8 @@ node tasmota-tools.mjs --help
 To run it from source:
 
 ```sh
-git clone https://github.com/yedoma-labs/tasmota-tools.git
-cd tasmota-tools
+git clone https://github.com/yedoma-labs/tasmota-cli.git
+cd tasmota-cli
 pnpm install
 
 pnpm tasmota scan                       # list devices, read-only
