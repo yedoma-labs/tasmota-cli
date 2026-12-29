@@ -26,6 +26,15 @@ jobs:
           node-version: 26
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
+      # The programs that the check job built and tested.
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: tasmota-cli-*
+          path: dist
+          merge-multiple: true
+      - name: Write checksums
+        working-directory: dist
+        run: sha256sum tasmota-cli.mjs tasmota-cli-linux-x64 tasmota-cli-linux-arm64 tasmota-cli-macos-arm64 > SHA256SUMS
       - run: pnpm run release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

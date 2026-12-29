@@ -24,3 +24,63 @@ jobs:
       - run: pnpm test
       - run: pnpm build
       - run: node dist/tasmota-cli.mjs --help
+
+  # Tests the Blood version and builds the programs that release.yml publishes.
+  blood:
+    name: blood (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Linked statically against musl, so the programs do not depend on the glibc of a system.
+          - name: linux-x64
+            os: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+          - name: linux-arm64
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+          - name: macos-arm64
+            os: macos-15
+            target: macos-arm64
+    env:
+      BLOOD_VERSION: "0.0.26"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - name: Install musl
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install --yes musl-dev
+      - name: Install Blood
+        run: |
+          curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh" -o "$RUNNER_TEMP/install.sh"
+          sh "$RUNNER_TEMP/install.sh" --version "$BLOOD_VERSION"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: blood pkg fetch
+        working-directory: blood
+      - run: blood check
+        working-directory: blood
+      - run: blood lint
+        working-directory: blood
+      - run: blood test
+        working-directory: blood
+      - name: Build
+        working-directory: blood
+        env:
+          # Also run on older processors, such as the one of a Raspberry Pi 3 or 4.
+          BLOOD_CPU: ${{ runner.os == 'Linux' && 'generic' || '' }}
+        run: blood build --target ${{ matrix.target }} -o ../dist/tasmota-cli-${{ matrix.name }}
+      - name: Test the program
+        env:
+          TASMOTA_CLI_BIN: dist/tasmota-cli-${{ matrix.name }}
+        run: node --test test/blood.test.ts
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tasmota-cli-${{ matrix.name }}
+          path: dist/tasmota-cli-${{ matrix.name }}
+          if-no-files-found: error
