@@ -17,7 +17,9 @@ async function setup(t: TestContext, env: NodeJS.ProcessEnv = {}) {
   let output = "";
   const exec = (...args: string[]) =>
     new Promise<number>((done) => {
-      const options = { env: { PATH: process.env.PATH, ...env }, timeout: 60_000 };
+      // Windows cannot open sockets without SystemRoot.
+      const system = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot };
+      const options = { env: { ...system, ...env }, timeout: 60_000 };
       execFile(bin ?? "", args, options, (error, stdout, stderr) => {
         output += stdout + stderr;
         done(error ? Number(error.code ?? -1) : 0);

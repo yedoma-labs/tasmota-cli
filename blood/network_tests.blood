@@ -30,3 +30,15 @@ test "finds the first private network in ip output" {
     assert private_cidr(output) == .Some("192.168.1.5/24")
     assert private_cidr("1: lo    inet 127.0.0.1/8 scope host lo\n") == .None
 }
+
+test "reads lines that end like Windows ends them" {
+    assert private_cidr("inet 127.0.0.1/8\r\ninet 192.168.178.20/24\r\n") == .Some("192.168.178.20/24")
+}
+
+test "finds the network of a CI runner" {
+    provide { std.sys.Host } {
+        // Only a CI runner is known to be in a private network. This reads the own address, nothing else.
+        let in_ci = std.sys.Env.var("CI").is_some()
+        assert !in_ci || detect_subnet()?.split("/").len() == 2
+    }
+}
