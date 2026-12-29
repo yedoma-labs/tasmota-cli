@@ -1,0 +1,32 @@
+namespace tasmota_cli
+
+pub struct BackupError {
+    reason: str
+}
+
+/// Writes the entries to a new file in `dir` and returns its path.
+pub fn write_backup(dir: str, entries: Vec<BackupEntry>) -> str needs { std.sys.Fs, std.sys.Clock } fails { BackupError } {
+    let stamp = std.time.format_rfc3339(std.sys.Clock.wall()).replace(":", "-")
+    let path = std.path.join(dir, "voltage-$stamp.json")
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        if std.sys.Fs.exists(path)? { fail BackupError { reason: "$path already exists" } }
+        let json = std.json.format_pretty(std.json.encode(entries))?
+        json.push("\n")
+        std.sys.Fs.write_atomic(path, std.bytes.of_str(json))?
+    } catch {
+        BackupError { reason } => fail BackupError { reason: reason.clone() },
+        _ => fail BackupError { reason: "cannot write $path" },
+    }
+    path
+}
+
+pub fn read_backup(file: str) -> Vec<BackupEntry> needs { std.sys.Fs } fails { BackupError } {
+    try {
+        std.json.decode<Vec<BackupEntry>>(std.sys.Fs.read_text(file)?)?
+    } catch {
+        std.json.Bad => fail BackupError { reason: "Not a valid backup: $file" },
+        std.Malformed { .. } => fail BackupError { reason: "Not a valid backup: $file" },
+        std.sys.IoError { .. } => fail BackupError { reason: "cannot read $file" },
+    }
+}

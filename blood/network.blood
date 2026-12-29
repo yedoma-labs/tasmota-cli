@@ -1,0 +1,114 @@
+namespace tasmota_cli
+
+const MIN_PREFIX: u64 = 22
+
+pub struct SubnetError {
+    reason: str
+}
+
+priv fn parse_ipv4(ip: str) -> u64 fails { SubnetError } {
+    let parts = ip.split(".")
+    if parts.len() != 4 { fail SubnetError { reason: "Invalid IPv4 address: $ip" } }
+    let value: u64 = 0
+    for part in parts {
+        let octet = std.num.parse_u64(part) ?? 256
+        if part.len() > 3 || octet > 255 { fail SubnetError { reason: "Invalid IPv4 address: $ip" } }
+        value = value * 256 + octet
+    }
+    value
+}
+
+priv fn format_ipv4(value: u64) -> str {
+    "${value >> 24}.${(value >> 16) & 255}.${(value >> 8) & 255}.${value & 255}"
+}
+
+/// All usable host addresses of a CIDR block, without network and broadcast address.
+pub fn hosts_in_subnet(cidr: str) -> Vec<str> fails { SubnetError } {
+    let invalid = "Subnet \"$cidr\" must look like a.b.c.d/$MIN_PREFIX to a.b.c.d/30"
+    let parts = cidr.split("/")
+    if parts.len() != 2 || parts[1].len() > 2 { fail SubnetError { reason: invalid.clone() } }
+    let prefix = std.num.parse_u64(parts[1]) ?? 0
+    if prefix < MIN_PREFIX || prefix > 30 { fail SubnetError { reason: invalid.clone() } }
+    let size: u64 = 1 << (32 - prefix)
+    let base = parse_ipv4(parts[0])? / size * size
+    let hosts: Vec<str> = []
+    for i in 1..size - 1 {
+        hosts.push(format_ipv4(base + i))
+    }
+    hosts
+}
+
+priv fn is_private(ip: str) -> bool {
+    if ip.starts_with("10.") || ip.starts_with("192.168.") { return true }
+    let parts = ip.split(".")
+    if parts.len() != 4 || parts[0] != "172" { return false }
+    let second = std.num.parse_u64(parts[1]) ?? 0
+    second >= 16 && second <= 31
+}
+
+/// Prefix length of a netmask as `ifconfig` prints it (`0xffffff00`).
+priv fn mask_prefix(mask: str) -> Option<u64> {
+    if !mask.starts_with("0x") || mask.len() != 10 { return .None }
+    let ones: u64 = 0
+    for i in 2..10 {
+        let digit = mask.byte(i)
+        if digit == 'f' {
+            ones += 4
+        } else if digit == 'e' {
+            ones += 3
+        } else if digit == 'c' {
+            ones += 2
+        } else if digit == '8' {
+            ones += 1
+        }
+    }
+    .Some(ones)
+}
+
+priv fn words(line: str) -> Vec<str> {
+    let found: Vec<str> = []
+    for word in line.replace("\t", " ").split(" ") {
+        if !word.is_empty() { found.push(word.clone()) }
+    }
+    found
+}
+
+/// CIDR of the first private IPv4 network in the output of `ifconfig` (macOS)
+/// or `ip -o -4 addr show` (Linux).
+pub fn private_cidr(output: str) -> Option<str> {
+    for line in output.lines() {
+        let w = words(line)
+        for i in 0..w.len() {
+            if w[i] != "inet" || i + 1 >= w.len() { continue }
+            let address = w[i + 1].split("/")
+            if !is_private(address[0]) { continue }
+            if address.len() == 2 { return .Some(w[i + 1].clone()) }
+            for k in i + 2..w.len() {
+                if w[k] != "netmask" || k + 1 >= w.len() { continue }
+                if mask_prefix(w[k + 1]) is .Some(prefix) { return .Some("${address[0]}/$prefix") }
+            }
+        }
+    }
+    .None
+}
+
+priv fn command_output(program: str, args: Vec<str>) -> str needs { std.sys.Process } {
+    let command = std.sys.command(program)
+    command.args = args.clone()
+    // Without the tool there is no output, and the caller asks for --subnet.
+    try {
+        std.sys.Process.run(command)?.stdout.clone()
+    } catch {
+        std.sys.IoError { .. } => "no network information",
+        std.sys.Nonzero { .. } => "no network information",
+    }
+}
+
+/// CIDR of the first private IPv4 network this machine is connected to.
+pub fn detect_subnet() -> str needs { std.sys.Process } fails { SubnetError } {
+    let output = match std.os.target() {
+        .Linux => command_output("ip", ["-o", "-4", "addr", "show"]),
+        _ => command_output("/sbin/ifconfig", []),
+    }
+    private_cidr(output) ?? fail SubnetError { reason: "No private IPv4 network found, please pass --subnet" }
+}

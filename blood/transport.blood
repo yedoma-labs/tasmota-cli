@@ -1,0 +1,88 @@
+namespace tasmota_cli
+
+/// Time limit of the quick check whether something listens on the HTTP port.
+const CONNECT_TIMEOUT_MS: u64 = 2500
+
+/// Why a request got no usable answer. It never carries the URL, which may hold the password.
+pub struct HttpFailure {
+    timed_out: bool
+    reason: str
+}
+
+/// The network as this program uses it, so tests can replace it.
+pub shareable service Transport {
+    /// Quick check whether something listens on the HTTP port, so unused addresses cost little time.
+    fn listening(host: str) -> bool;
+    /// Body of `GET http://<host>/cm?<query>`. Redirects are not followed.
+    fn fetch(host: str, query: str, timeout_ms: u64) -> str fails { HttpFailure };
+}
+
+priv fn split_host(host: str) -> (str, u64) {
+    let parts = host.split(":")
+    if parts.len() != 2 { return (host.clone(), 80) }
+    (parts[0].clone(), std.num.parse_u64(parts[1]) ?? 80)
+}
+
+priv fn connects_to(address: std.sys.SocketAddr) -> bool needs { std.sys.Net } {
+    let timeout = std.os.Timespec {
+        sec: (CONNECT_TIMEOUT_MS / 1000).to_i64()
+        nsec: (CONNECT_TIMEOUT_MS % 1000 * 1_000_000).to_i64()
+    }
+    try {
+        let fd = std.sys.Net.connect(address, .Some(timeout))?
+        std.sys.Net.close_quiet(move fd)
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+priv fn connects(host: str) -> bool needs { std.sys.Net, std.sys.Dns } {
+    let (name, port) = split_host(host)
+    try {
+        // A name may resolve to IPv6 and IPv4 addresses, of which only some answer.
+        for address in std.sys.SocketAddr.from_dns(std.sys.Dns.resolve(name)?, port.to_u16())? {
+            if connects_to(address) { return true }
+        }
+        false
+    } catch {
+        std.sys.DnsError.InvalidHost { .. } | std.sys.DnsError.NotFound { .. } | std.sys.DnsError.TemporaryFailure { .. } | std.sys.DnsError.ServerFailure { .. } | std.sys.DnsError.OutOfMemory { .. } | std.sys.DnsError.Platform { .. } => false,
+        std.Malformed { .. } => false,
+    }
+}
+
+priv fn failure_of(error: http.ClientError) -> HttpFailure {
+    match error {
+        http.ClientError.Request { kind, .. } => match kind {
+            .Timeout { .. } => HttpFailure { timed_out: true, reason: "no answer in time" },
+            _ => HttpFailure { timed_out: false, reason: "request failed" },
+        },
+        http.ClientError.Response { .. } => HttpFailure { timed_out: false, reason: "unexpected response" },
+    }
+}
+
+pub layer Transport.Live: Transport needs { http.Client, std.sys.Net, std.sys.Dns } {
+    fn listening(host: str) -> bool {
+        connects(host)
+    }
+
+    fn fetch(host: str, query: str, timeout_ms: u64) -> str fails { HttpFailure } {
+        let limit = http.ClientTimeout {
+            connect_ms: timeout_ms
+            headers_ms: timeout_ms
+            total_ms: timeout_ms
+            idle_ms: timeout_ms
+        }
+        try {
+            let response = http.Client.execute(http.ClientRequest.get("http://$host/cm?$query").with_timeout(limit))?
+            if response.status >= 300 && response.status < 400 {
+                fail HttpFailure { timed_out: false, reason: "unexpected redirect" }
+            }
+            std.text.from_utf8(response.body)?
+        } catch {
+            std.Malformed { .. } => fail HttpFailure { timed_out: false, reason: "unexpected response" },
+            HttpFailure { timed_out, reason } => fail HttpFailure { timed_out, reason: reason.clone() },
+            error => fail failure_of(error),
+        }
+    }
+}

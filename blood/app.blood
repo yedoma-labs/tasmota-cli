@@ -1,0 +1,275 @@
+namespace tasmota_cli
+
+const DEVICE_CONCURRENCY: u64 = 20
+
+/// Find Tasmota devices and calibrate their voltage readings.
+///
+/// Commands: scan (read-only), calibrate, restore <file>.
+/// Device web password: environment variables TASMOTA_PASSWORD and TASMOTA_USER.
+@derive(cli.Command)
+@cli.Command(name: "tasmota-cli")
+pub struct Args {
+    @cli.Command(positional: true, help: "scan, calibrate or restore <file>")
+    command: Vec<str>,
+    @cli.Command(help: "Target voltage for calibrate, 100 to 260", default: "230")
+    voltage: str,
+    @cli.Command(help: "Network to search (default: the network of this machine)")
+    subnet: Option<str>,
+    @cli.Command(help: "Only this device, can be repeated")
+    host: Vec<str>,
+    @cli.Command(help: "Skip this device, can be repeated")
+    exclude: Vec<str>,
+    @cli.Command(help: "calibrate: show what would change without changing it")
+    dry_run: bool,
+    @cli.Command(help: "Where backups are stored", default: "backups")
+    backup_dir: str,
+    @cli.Command(help: "Time limit per request in ms", default: "15000")
+    timeout: str,
+}
+
+/// Wrong usage or a problem that stops the whole run.
+pub struct UsageError {
+    reason: str
+}
+
+/// Lines to print and the number of devices that failed.
+struct Report {
+    lines: Vec<str> = []
+    failed: u64 = 0
+}
+
+priv fn number_option(name: str, raw: str, min: f64, max: f64) -> f64 fails { UsageError } {
+    // Text that is not a number falls outside every range.
+    let value = std.num.parse_f64(raw.trim()) ?? min - 1.0
+    if !(value >= min && value <= max) {
+        fail UsageError { reason: "--$name must be between $min and $max" }
+    }
+    value
+}
+
+priv fn print(line: str) needs { std.sys.Stdio } {
+    // There is nowhere left to report that standard output is gone.
+    std.sys.Stdio.write_out("$line\n") ?? ()
+}
+
+struct Found {
+    devices: Vec<Device>
+    problems: u64
+}
+
+priv fn find_devices(args: Args, options: ClientOptions) -> Found needs { Transport, std.tasks.Tasks, std.sys.Stdio, std.sys.Process } fails { UsageError } {
+    let hosts: Vec<str> = []
+    try {
+        if args.host.is_empty() {
+            let subnet = match args.subnet {
+                .Some(cidr) => cidr.clone(),
+                .None => detect_subnet()?,
+            }
+            print("Searching $subnet ...")
+            hosts = hosts_in_subnet(subnet)?
+        } else {
+            hosts = args.host.clone()
+        }
+    } catch {
+        SubnetError { reason } => fail UsageError { reason: reason.clone() },
+    }
+
+    let wanted: Vec<str> = []
+    for host in hosts {
+        if !wanted.contains(host) && !args.exclude.contains(host) { wanted.push(host.clone()) }
+    }
+    let result = scan(wanted, options)
+    for host in result.locked {
+        print("! $host: web password missing or wrong")
+    }
+    // Without --host this may be any slow web server, so it is a warning and not a failure.
+    for host in result.timed_out {
+        print("! $host: no answer in time, try a higher --timeout")
+    }
+    if args.host.is_empty() {
+        return Found { devices: result.devices.clone(), problems: result.locked.len() }
+    }
+
+    let missing: u64 = 0
+    for host in wanted {
+        let seen = result.devices.any({ d => d.host == host }) || result.locked.contains(host) || result.timed_out.contains(host)
+        if !seen {
+            print("! $host: no Tasmota device found")
+            missing += 1
+        }
+    }
+    Found {
+        devices: result.devices.clone()
+        problems: result.locked.len() + result.timed_out.len() + missing
+    }
+}
+
+/// A voltage as people write it: `230`, not `230.0`.
+pub fn volts_text(value: f64) -> str {
+    let text = "$value"
+    if text.ends_with(".0") { return text[0..text.len() - 2].clone() }
+    text
+}
+
+priv fn describe(device: Device) -> str {
+    let reading = match device.voltage {
+        .Some(volts) => "${volts_text(volts)} V",
+        .None => "no energy metering",
+    }
+    "${device.host}  ${device.name}  ${device.version}  $reading"
+}
+
+enum Saved {
+    Ready { entry: BackupEntry }
+    Failed { line: str }
+}
+
+struct Outcome {
+    line: str
+    ok: bool
+}
+
+priv fn calibrate_one(entry: BackupEntry, target: f64, options: ClientOptions, verify: VerifyOptions) -> Outcome needs { Transport, std.sys.Clock } {
+    try {
+        let result = calibrate(entry.host, target, options, verify)?
+        if result.ok {
+            let before = volts_text(result.before)
+            let after = volts_text(result.after ?? 0.0)
+            Outcome {
+                line: "✓ ${entry.name}: $before V -> $after V (VoltageCal ${entry.voltage_cal} -> ${result.voltage_cal})"
+                ok: true
+            }
+        } else {
+            let after = match result.after {
+                .Some(volts) => volts_text(volts),
+                .None => "?",
+            }
+            Outcome { line: "x ${entry.name}: reports $after V instead of ${volts_text(target)} V", ok: false }
+        }
+    } catch {
+        DeviceError { reason, .. } => Outcome { line: "x ${entry.name}: $reason", ok: false },
+    }
+}
+
+priv fn run_calibrate(devices: Vec<Device>, target: f64, args: Args, options: ClientOptions, verify: VerifyOptions) -> u64 needs { Transport, std.tasks.Tasks, std.sys.Stdio, std.sys.Fs, std.sys.Clock } fails { UsageError } {
+    let metering: Vec<Device> = []
+    for device in devices {
+        if device.voltage.is_some() {
+            metering.push(device.clone())
+        } else {
+            print("- ${device.name}: skipped, no energy metering")
+        }
+    }
+    if args.dry_run {
+        for device in metering {
+            let volts = volts_text(device.voltage ?? 0.0)
+            print("~ ${device.name}: $volts V -> ${volts_text(target)} V")
+        }
+        print("Dry run: ${metering.len()} device(s) would be calibrated")
+        return 0
+    }
+
+    // Every backup is on disk before the first device is changed.
+    let saved = std.tasks.for_n_bounded<Saved>(metering.len(), DEVICE_CONCURRENCY, { i =>
+        try {
+            Saved.Ready(create_backup(metering[i], options)?)
+        } catch {
+            DeviceError { reason, .. } => Saved.Failed("x ${metering[i].name}: $reason"),
+        }
+    })
+    let entries: Vec<BackupEntry> = []
+    let failed: u64 = 0
+    for item in saved {
+        match item {
+            .Ready(entry) => entries.push(entry.clone()),
+            .Failed(line) => {
+                print(line)
+                failed += 1
+            },
+        }
+    }
+    if !entries.is_empty() {
+        try {
+            let file = write_backup(args.backup_dir, entries)?
+            print("Backup: $file")
+        } catch {
+            BackupError { reason } => fail UsageError { reason: reason.clone() },
+        }
+    }
+
+    let outcomes = std.tasks.for_n_bounded<Outcome>(entries.len(), DEVICE_CONCURRENCY, { i =>
+        calibrate_one(entries[i], target, options, verify)
+    })
+    for outcome in outcomes {
+        print(outcome.line)
+        if !outcome.ok { failed += 1 }
+    }
+    print("${metering.len() - failed} calibrated, $failed failed")
+    failed
+}
+
+priv fn run_restore(file: str, args: Args, options: ClientOptions) -> u64 needs { Transport, std.tasks.Tasks, std.sys.Stdio, std.sys.Fs } fails { UsageError } {
+    let entries: Vec<BackupEntry> = []
+    try {
+        for entry in read_backup(file)? {
+            let skipped = args.exclude.contains(entry.host) || (!args.host.is_empty() && !args.host.contains(entry.host))
+            if !skipped { entries.push(entry.clone()) }
+        }
+    } catch {
+        BackupError { reason } => fail UsageError { reason: reason.clone() },
+    }
+    let outcomes = std.tasks.for_n_bounded<Outcome>(entries.len(), DEVICE_CONCURRENCY, { i =>
+        try {
+            restore(entries[i], options)?
+            Outcome { line: "✓ ${entries[i].name}: VoltageCal ${entries[i].voltage_cal}", ok: true }
+        } catch {
+            DeviceError { reason, .. } => Outcome { line: "x ${entries[i].name}: $reason", ok: false },
+        }
+    })
+    let failed: u64 = 0
+    for outcome in outcomes {
+        print(outcome.line)
+        if !outcome.ok { failed += 1 }
+    }
+    print("${entries.len() - failed} restored, $failed failed")
+    failed
+}
+
+/// Runs the CLI. Exit code: 0 success, 1 at least one device failed, 2 wrong usage.
+pub fn run(args: Args, verify: VerifyOptions) -> u8 needs { Transport, std.tasks.Tasks, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    try {
+        if args.command.is_empty() { fail UsageError { reason: "missing command, see --help" } }
+        let command = args.command[0].clone()
+        let target = number_option("voltage", args.voltage, 100.0, 260.0)?
+        let options = ClientOptions {
+            timeout_ms: number_option("timeout", args.timeout, 1.0, 60000.0)?.to_u64()
+            user: std.sys.Env.var("TASMOTA_USER")
+            password: std.sys.Env.var("TASMOTA_PASSWORD")
+        }
+
+        if command == "restore" {
+            if args.command.len() != 2 { fail UsageError { reason: "restore needs exactly one backup file" } }
+            if args.dry_run { fail UsageError { reason: "--dry-run only works with calibrate" } }
+            return if run_restore(args.command[1], args, options)? > 0 { 1 } else { 0 }
+        }
+        if (command != "scan" && command != "calibrate") || args.command.len() > 1 {
+            fail UsageError { reason: "Unknown command: ${std.text.join(args.command, " ")}" }
+        }
+
+        let found = find_devices(args, options)?
+        if command == "scan" {
+            for device in found.devices {
+                print(describe(device))
+            }
+            print("${found.devices.len()} device(s) found")
+            return if found.problems > 0 { 1 } else { 0 }
+        }
+        let failed = run_calibrate(found.devices, target, args, options, verify)?
+        if failed + found.problems > 0 { 1 } else { 0 }
+    } catch {
+        UsageError { reason } => {
+            print("Error: $reason")
+            2
+        },
+    }
+}

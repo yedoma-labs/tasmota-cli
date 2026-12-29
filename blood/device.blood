@@ -1,0 +1,98 @@
+namespace tasmota_cli
+
+const SCAN_CONCURRENCY: u64 = 64
+
+pub struct Device {
+    host: str
+    name: str
+    mac: str
+    version: str
+    /// Measured voltage; `.None` without (single-phase) energy metering.
+    voltage: Option<f64>
+}
+
+pub struct ScanResult {
+    devices: Vec<Device> = []
+    /// Tasmota devices that refused access because of a web password.
+    locked: Vec<str> = []
+    /// Hosts that accept connections but did not answer in time.
+    timed_out: Vec<str> = []
+}
+
+// A missing or oddly typed field of a Tasmota response counts as not there.
+priv fn text_at(body: [u8], section: str, key: str) -> str {
+    string_field(body, section, key) ?? ""
+}
+
+priv fn string_field(body: [u8], section: str, key: str) -> str fails { std.json.Bad } {
+    std.json.Cursor.new(body).field(section)?.field(key)?.as_str()?
+}
+
+priv fn voltage_field(body: [u8]) -> Option<f64> fails { std.json.Bad } {
+    .Some(std.json.Cursor.new(body).field("StatusSNS")?.field("ENERGY")?.field("Voltage")?.as_f64()?)
+}
+
+priv fn voltage_in(body: [u8]) -> Option<f64> {
+    voltage_field(body) ?? .None
+}
+
+pub fn read_voltage(host: str, options: ClientOptions) -> Option<f64> needs { Transport } fails { DeviceError } {
+    let body = std.bytes.of_str(run_command(host, "Status 10", options)?)
+    voltage_in(body)
+}
+
+/// Reads a device; `.None` if the host answers but is not a Tasmota device.
+pub fn read_device(host: str, options: ClientOptions) -> Option<Device> needs { Transport } fails { DeviceError } {
+    let body = std.bytes.of_str(run_command(host, "Status 0", options)?)
+    let version = text_at(body, "StatusFWR", "Version")
+    if version.is_empty() { return .None }
+    let name = text_at(body, "Status", "DeviceName")
+    .Some(Device {
+        host: host.clone()
+        name: if name.is_empty() { host.clone() } else { name }
+        mac: text_at(body, "StatusNET", "Mac")
+        version
+        voltage: voltage_in(body)
+    })
+}
+
+enum Probe {
+    Found { device: Device }
+    Locked
+    TimedOut
+    Ignored
+}
+
+priv fn probe(host: str, options: ClientOptions) -> Probe needs { Transport } {
+    if !Transport.listening(host) { return .Ignored }
+    try {
+        match read_device(host, options)? {
+            .Some(device) => .Found(device.clone()),
+            .None => .Ignored,
+        }
+    } catch {
+        DeviceError { locked, timed_out, .. } => if locked {
+            .Locked
+        } else if timed_out {
+            .TimedOut
+        } else {
+            .Ignored
+        },
+    }
+}
+
+/// Read-only search for Tasmota devices. Other web servers and unused addresses are ignored.
+/// The result keeps the order of `hosts`.
+pub fn scan(hosts: Vec<str>, options: ClientOptions) -> ScanResult needs { Transport, std.tasks.Tasks } {
+    let probes = std.tasks.for_n_bounded<Probe>(hosts.len(), SCAN_CONCURRENCY, { i => probe(hosts[i], options) })
+    let result = ScanResult {}
+    for i in 0..hosts.len() {
+        match probes[i] {
+            .Found(device) => result.devices.push(device.clone()),
+            .Locked => result.locked.push(hosts[i].clone()),
+            .TimedOut => result.timed_out.push(hosts[i].clone()),
+            .Ignored => {},
+        }
+    }
+    result
+}

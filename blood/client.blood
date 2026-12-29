@@ -1,0 +1,52 @@
+namespace tasmota_cli
+
+pub struct ClientOptions {
+    timeout_ms: u64 = 15_000
+    user: Option<str> = .None
+    password: Option<str> = .None
+}
+
+/// A command that could not be run or read back.
+pub struct DeviceError {
+    reason: str
+    /// The device refused access because of a web password.
+    locked: bool = false
+    timed_out: bool = false
+}
+
+priv fn is_object(body: str) -> bool {
+    let kind = std.json.Cursor.new(std.bytes.of_str(body)).kind() ?? .Null
+    kind is .Object
+}
+
+priv fn has_warning(body: str) -> bool {
+    let warning = std.json.Cursor.new(std.bytes.of_str(body)).get_field("WARNING") ?? .None
+    warning.is_some()
+}
+
+priv fn request(host: str, query: str, options: ClientOptions) -> str needs { Transport } fails { DeviceError } {
+    let body = try {
+        Transport.fetch(host, query, options.timeout_ms)?
+    } catch {
+        HttpFailure { timed_out, reason } => fail DeviceError { reason: reason.clone(), timed_out },
+    }
+    if !is_object(body) { fail DeviceError { reason: "unexpected response" } }
+    body
+}
+
+/// Runs one Tasmota command through the HTTP API (`/cm?cmnd=...`) and returns the JSON object.
+pub fn run_command(host: str, command: str, options: ClientOptions) -> str needs { Transport } fails { DeviceError } {
+    let query = "cmnd="
+    std.url.encode_component(mut query, command)
+    let body = request(host, query, options)?
+    // Credentials only go to hosts that ask for them the way Tasmota does.
+    if has_warning(body) && options.password is .Some(password) {
+        query.push("&user=")
+        std.url.encode_component(mut query, options.user.clone() ?? "admin")
+        query.push("&password=")
+        std.url.encode_component(mut query, password)
+        body = request(host, query, options)?
+    }
+    if has_warning(body) { fail DeviceError { reason: "web password missing or wrong", locked: true } }
+    body
+}
