@@ -34,7 +34,7 @@ jobs:
           merge-multiple: true
       - name: Write checksums
         working-directory: dist
-        run: sha256sum tasmota-cli.mjs tasmota-cli-linux-x64 tasmota-cli-linux-arm64 tasmota-cli-macos-arm64 > SHA256SUMS
+        run: sha256sum tasmota-cli.mjs tasmota-cli-linux-x64 tasmota-cli-linux-arm64 tasmota-cli-macos-arm64 tasmota-cli-windows-x64.exe > SHA256SUMS
       - run: pnpm run release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -5,7 +5,7 @@
 ![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=white)
 ![Blood](https://img.shields.io/badge/Blood-0.0.26-8B0000)
 
-A command line tool to find [Tasmota](https://tasmota.github.io/docs/) devices on your local network and calibrate their voltage readings with `VoltageSet`, for example smart plugs with energy monitoring. It scans your subnet, calibrates all devices at once, keeps a backup and can restore it. Written in TypeScript and in Blood, with native programs for Linux, Raspberry Pi and macOS.
+A command line tool to find [Tasmota](https://tasmota.github.io/docs/) devices on your local network and calibrate their voltage readings with `VoltageSet`, for example smart plugs with energy monitoring. It scans your subnet, calibrates all devices at once, keeps a backup and can restore it. Written in TypeScript and in Blood, with native programs for Linux, Raspberry Pi, macOS and Windows.
 
 ## Download
 
@@ -13,11 +13,12 @@ The tool exists twice with the same commands and backup format: in TypeScript (`
 
 A native program that needs nothing else, built from the Blood version:
 
-| System                                                               | File                      |
-| -------------------------------------------------------------------- | ------------------------- |
-| Linux x86-64                                                         | `tasmota-cli-linux-x64`   |
-| Linux arm64, including Raspberry Pi 3 and later with a 64-bit system | `tasmota-cli-linux-arm64` |
-| macOS 15 or later on Apple Silicon                                   | `tasmota-cli-macos-arm64` |
+| System                                                               | File                          |
+| -------------------------------------------------------------------- | ----------------------------- |
+| Linux x86-64                                                         | `tasmota-cli-linux-x64`       |
+| Linux arm64, including Raspberry Pi 3 and later with a 64-bit system | `tasmota-cli-linux-arm64`     |
+| macOS 15 or later on Apple Silicon                                   | `tasmota-cli-macos-arm64`     |
+| Windows 10 or 11, x86-64 (experimental)                              | `tasmota-cli-windows-x64.exe` |
 
 ```sh
 curl -fLO https://github.com/yedoma-labs/tasmota-cli/releases/latest/download/tasmota-cli-linux-x64

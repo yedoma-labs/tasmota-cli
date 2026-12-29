@@ -43,6 +43,11 @@ jobs:
           - name: macos-arm64
             os: macos-latest
             target: macos-arm64
+          # Blood's support for Windows is experimental.
+          - name: windows-x64
+            os: windows-latest
+            target: windows-x64
+            suffix: .exe
     env:
       BLOOD_VERSION: "0.0.26"
     steps:
@@ -57,10 +62,18 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install --yes musl-dev
       - name: Install Blood
+        if: runner.os != 'Windows'
         run: |
           curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh" -o "$RUNNER_TEMP/install.sh"
           sh "$RUNNER_TEMP/install.sh" --version "$BLOOD_VERSION"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Install Blood
+        if: runner.os == 'Windows'
+        run: |
+          $script = "$env:RUNNER_TEMP\install.ps1"
+          Invoke-WebRequest "https://raw.githubusercontent.com/anomalyco/blood/v$env:BLOOD_VERSION/tools/install/install.ps1" -OutFile $script
+          & $script -Version $env:BLOOD_VERSION
+          "$env:LOCALAPPDATA\Programs\Blood\bin" >> $env:GITHUB_PATH
       - run: blood pkg fetch
         working-directory: blood
       - run: blood check
@@ -73,14 +86,14 @@ jobs:
         working-directory: blood
         env:
           # Also run on older processors, such as the one of a Raspberry Pi 3 or 4.
-          BLOOD_CPU: ${{ runner.os == 'Linux' && 'generic' || '' }}
-        run: blood build --target ${{ matrix.target }} -o ../dist/tasmota-cli-${{ matrix.name }}
+          BLOOD_CPU: ${{ runner.os != 'macOS' && 'generic' || '' }}
+        run: blood build --target ${{ matrix.target }} -o ../dist/tasmota-cli-${{ matrix.name }}${{ matrix.suffix }}
       - name: Test the program
         env:
-          TASMOTA_CLI_BIN: dist/tasmota-cli-${{ matrix.name }}
+          TASMOTA_CLI_BIN: dist/tasmota-cli-${{ matrix.name }}${{ matrix.suffix }}
         run: node --test test/blood.test.ts
       - uses: actions/upload-artifact@v7
         with:
           name: tasmota-cli-${{ matrix.name }}
-          path: dist/tasmota-cli-${{ matrix.name }}
+          path: dist/tasmota-cli-${{ matrix.name }}${{ matrix.suffix }}
           if-no-files-found: error
