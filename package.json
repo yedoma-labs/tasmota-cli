@@ -2,6 +2,30 @@
   "name": "tasmota-cli",
   "version": "0.0.0-development",
   "description": "Find Tasmota devices on the local network and calibrate their voltage readings",
+  "keywords": [
+    "tasmota",
+    "smart-home",
+    "home-automation",
+    "iot",
+    "energy-monitoring",
+    "calibration",
+    "voltage",
+    "network-scanner",
+    "smart-plug",
+    "esp8266",
+    "esp32",
+    "cli",
+    "typescript",
+    "blood"
+  ],
+  "homepage": "https://github.com/yedoma-labs/tasmota-cli#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yedoma-labs/tasmota-cli.git"
+  },
+  "bugs": {
+    "url": "https://github.com/yedoma-labs/tasmota-cli/issues"
+  },
   "private": true,
   "license": "MIT",
   "author": "yedoma-labs",
