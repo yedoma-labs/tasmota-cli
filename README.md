@@ -1,6 +1,11 @@
 # tasmota-cli
 
-Find Tasmota devices on your local network and calibrate their voltage readings with `VoltageSet`. No runtime dependencies, requires Node 24 or later.
+[![release](https://img.shields.io/github/v/release/yedoma-labs/tasmota-cli)](https://github.com/yedoma-labs/tasmota-cli/releases/latest)
+[![license](https://img.shields.io/github/license/yedoma-labs/tasmota-cli)](LICENSE)
+![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=white)
+![Blood](https://img.shields.io/badge/Blood-0.0.26-8B0000)
+
+A command line tool to find [Tasmota](https://tasmota.github.io/docs/) devices on your local network and calibrate their voltage readings with `VoltageSet`, for example smart plugs with energy monitoring. It scans your subnet, calibrates all devices at once, keeps a backup and can restore it. Written in TypeScript and in Blood, with native programs for Linux, Raspberry Pi and macOS.
 
 ## Download
 
