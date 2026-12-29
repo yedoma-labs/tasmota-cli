@@ -7,7 +7,7 @@
       "@semantic-release/github",
       {
         "assets": [
-          { "path": "dist/tasmota-tools.mjs", "label": "tasmota-tools.mjs (requires Node 24+)" }
+          { "path": "dist/tasmota-cli.mjs", "label": "tasmota-cli.mjs (requires Node 24+)" }
         ],
         "successComment": false,
         "failComment": false,

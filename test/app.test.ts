@@ -10,7 +10,7 @@ import { fakeTasmota } from "./fake-tasmota.ts";
 const verify = { attempts: 2, intervalMs: 1, tolerance: 0.03 };
 
 async function setup(t: TestContext, env: NodeJS.ProcessEnv = {}) {
-  const dir = await mkdtemp(join(tmpdir(), "tasmota-tools-"));
+  const dir = await mkdtemp(join(tmpdir(), "tasmota-cli-"));
   t.after(() => rm(dir, { recursive: true }));
   const lines: string[] = [];
   const log = (line: string) => lines.push(line);

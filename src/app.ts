@@ -15,7 +15,7 @@ import { mapLimit } from "./pool.ts";
 
 const DEVICE_CONCURRENCY = 20;
 
-export const HELP = `tasmota-tools <command> [options]
+export const HELP = `tasmota-cli <command> [options]
 
 Commands:
   scan                Find and list Tasmota devices (read-only)
