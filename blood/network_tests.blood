@@ -1,0 +1,32 @@
+namespace tasmota_cli
+
+test "lists hosts without network and broadcast address" {
+    let hosts = hosts_in_subnet("192.168.1.77/24")?
+    assert hosts.len() == 254
+    assert hosts[0] == "192.168.1.1"
+    assert hosts[253] == "192.168.1.254"
+    assert hosts_in_subnet("10.0.0.5/30")? == ["10.0.0.5", "10.0.0.6"]
+}
+
+test "rejects invalid or oversized subnets" {
+    for cidr in ["192.168.1.0", "10.0.0.0/8", "10.0.0.0/31", "300.1.1.1/24", "1.2.3/24"] {
+        let rejected = try {
+            let _ = hosts_in_subnet(cidr)?
+            false
+        } catch {
+            SubnetError { .. } => true,
+        }
+        assert rejected
+    }
+}
+
+test "finds the first private network in ifconfig output" {
+    let output = "lo0: flags=8049\n\tinet 127.0.0.1 netmask 0xff000000\nen1: flags=8863\n\tinet 203.0.113.4 netmask 0xffffff00\nen0: flags=8863\n\tinet 172.16.4.9 netmask 0xfffffc00 broadcast 172.16.7.255\n"
+    assert private_cidr(output) == .Some("172.16.4.9/22")
+}
+
+test "finds the first private network in ip output" {
+    let output = "1: lo    inet 127.0.0.1/8 scope host lo\n2: eth0    inet 192.168.1.5/24 brd 192.168.1.255 scope global eth0\n"
+    assert private_cidr(output) == .Some("192.168.1.5/24")
+    assert private_cidr("1: lo    inet 127.0.0.1/8 scope host lo\n") == .None
+}

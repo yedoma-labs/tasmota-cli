@@ -1,0 +1,77 @@
+namespace tasmota_cli
+
+/// One line of a backup file; the field names are the ones the TypeScript version writes.
+@derive(std.Json)
+pub struct BackupEntry {
+    host: str
+    name: str
+    mac: str
+    @std.Json(rename: "voltageCal")
+    voltage_cal: i64
+}
+
+@derive(Copy)
+pub struct VerifyOptions {
+    attempts: u64 = 5
+    interval_ms: u64 = 3000
+    /// Allowed deviation from the target, as a fraction.
+    tolerance: f64 = 0.03
+}
+
+@derive(Copy)
+pub struct CalibrationResult {
+    before: f64
+    after: Option<f64>
+    voltage_cal: i64
+    ok: bool
+}
+
+pub fn read_voltage_cal(host: str, options: ClientOptions) -> i64 needs { Transport } fails { DeviceError } {
+    let body = std.bytes.of_str(run_command(host, "VoltageCal", options)?)
+    try {
+        std.json.Cursor.new(body).field("VoltageCal")?.as_i64()?
+    } catch {
+        std.json.Bad => fail DeviceError { reason: "cannot read VoltageCal" },
+    }
+}
+
+pub fn create_backup(device: Device, options: ClientOptions) -> BackupEntry needs { Transport } fails { DeviceError } {
+    BackupEntry {
+        host: device.host.clone()
+        name: device.name.clone()
+        mac: device.mac.clone()
+        voltage_cal: read_voltage_cal(device.host, options)?
+    }
+}
+
+/// Sets the voltage reference and waits until the device reports the target voltage.
+pub fn calibrate(host: str, target: f64, options: ClientOptions, verify: VerifyOptions) -> CalibrationResult needs { Transport, std.sys.Clock } fails { DeviceError } {
+    let before = read_voltage(host, options)? ?? 0.0
+    if before == 0.0 { fail DeviceError { reason: "device measures no voltage (0 V)" } }
+    let _ = run_command(host, "VoltageSet ${volts_text(target)}", options)?
+
+    let after: Option<f64> = .None
+    let ok = false
+    for _ in 0..verify.attempts {
+        if ok { break }
+        std.time.sleep(std.time.millis(verify.interval_ms.to_i64()))
+        after = read_voltage(host, options)?
+        if after is .Some(volts) {
+            let off = if volts > target { volts - target } else { target - volts }
+            ok = off <= target * verify.tolerance
+        }
+    }
+    CalibrationResult { before, after, voltage_cal: read_voltage_cal(host, options)?, ok }
+}
+
+/// Writes a saved VoltageCal back, only if the same device still answers at that address.
+pub fn restore(entry: BackupEntry, options: ClientOptions) needs { Transport } fails { DeviceError } {
+    let same = match read_device(entry.host, options)? {
+        .Some(device) => device.mac == entry.mac,
+        .None => false,
+    }
+    if !same { fail DeviceError { reason: "a different device answers at this address" } }
+    let _ = run_command(entry.host, "VoltageCal ${entry.voltage_cal}", options)?
+    let actual = read_voltage_cal(entry.host, options)?
+    if actual != entry.voltage_cal { fail DeviceError { reason: "VoltageCal is still $actual" } }
+}

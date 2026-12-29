@@ -1,0 +1,14 @@
+namespace tasmota_cli
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    try {
+        let args = cli.parse<Args>(std.os.args())?
+        // The network layers check the address themselves; devices live in private networks over plain HTTP.
+        let config = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
+        provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(config), Transport.Live } {
+            run(args, VerifyOptions {})
+        }
+    } catch {
+        usage => cli.report(usage),
+    }
+}

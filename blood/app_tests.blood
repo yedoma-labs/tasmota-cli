@@ -1,0 +1,109 @@
+namespace tasmota_cli
+
+// A network with one lamp at 192.0.2.1 that reports the voltage of its current calibration,
+// and at 192.0.2.2 a device with the web password "secret".
+
+struct FakeState {
+    voltage_cal: i64 = 220
+    queries: Vec<str> = []
+}
+
+layer Transport.Fake: Transport {
+    let state: std.sync.Shared<std.sync.Mutex<FakeState>> = std.sync.Shared.new_mutex<FakeState>(FakeState {})
+
+    fn listening(host: str) -> bool {
+        host == "192.0.2.1" || host == "192.0.2.2"
+    }
+
+    fn fetch(host: str, query: str, timeout_ms: u64) -> str fails { HttpFailure } {
+        let _ = timeout_ms
+        if host == "192.0.2.2" && !query.contains("password=secret") {
+            return r#"{"WARNING":"Need user=<username>&password=<password>"}"#
+        }
+        std.sync.Shared.with_mutex(state, { mut s =>
+            s.queries.push("$host $query")
+            if query.starts_with("cmnd=VoltageSet") { s.voltage_cal = 1488 }
+            if query.starts_with("cmnd=VoltageCal+220") || query.starts_with("cmnd=VoltageCal%20220") { s.voltage_cal = 220 }
+            let volts: u64 = if s.voltage_cal == 1488 { 230 } else { 34 }
+            if query.starts_with("cmnd=VoltageCal") {
+                "{\"VoltageCal\":${s.voltage_cal}}"
+            } else if query.starts_with("cmnd=Status%200") || query.starts_with("cmnd=Status+0") {
+                "{\"Status\":{\"DeviceName\":\"Lamp\"},\"StatusFWR\":{\"Version\":\"16.1.0\"},\"StatusNET\":{\"Mac\":\"02:00:00:00:00:01\"},\"StatusSNS\":{\"ENERGY\":{\"Voltage\":$volts}}}"
+            } else {
+                "{\"StatusSNS\":{\"ENERGY\":{\"Voltage\":$volts}}}"
+            }
+        })
+    }
+}
+
+const QUICK: u64 = 1
+
+test "scan keeps the order of the hosts and reports locked devices" {
+    provide { Transport.Fake, std.tasks.Tasks.Deterministic } {
+        let result = scan(["192.0.2.9", "192.0.2.2", "192.0.2.1"], ClientOptions {})
+        assert result.devices.len() == 1
+        assert result.devices[0].name == "Lamp"
+        assert result.devices[0].voltage == .Some(34.0)
+        assert result.locked == ["192.0.2.2"]
+    }
+}
+
+test "credentials only go to devices that ask for them" {
+    provide { Transport.Fake } {
+        let options = ClientOptions { password: .Some("secret") }
+        assert run_command("192.0.2.2", "Status 10", options)?.contains("StatusSNS")
+        assert run_command("192.0.2.1", "Status 10", options)?.contains("StatusSNS")
+    }
+}
+
+test "a missing password is reported without the password" {
+    provide { Transport.Fake } {
+        let reason = try {
+            let _ = run_command("192.0.2.2", "Status 10", ClientOptions { password: .Some("wrong") })?
+            ""
+        } catch {
+            DeviceError { reason, locked, .. } => if locked { reason.clone() } else { "" },
+        }
+        assert reason == "web password missing or wrong"
+    }
+}
+
+test "calibrate sets the voltage and restore writes the old value back" {
+    provide { Transport.Fake, std.sys.Clock.Fixed } {
+        let options = ClientOptions {}
+        let device = read_device("192.0.2.1", options)? ?? fail std.NotFound {}
+        let entry = create_backup(device, options)?
+        let result = calibrate("192.0.2.1", 230.0, options, VerifyOptions { interval_ms: QUICK })?
+        assert result.ok
+        assert result.voltage_cal == 1488
+        restore(entry, options)?
+        assert read_voltage_cal("192.0.2.1", options)? == 220
+    }
+}
+
+test "restore refuses a different device" {
+    provide { Transport.Fake } {
+        let entry = BackupEntry { host: "192.0.2.1", name: "Old", mac: "02:00:00:00:00:99", voltage_cal: 1500 }
+        let reason = try {
+            restore(entry, ClientOptions {})?
+            ""
+        } catch {
+            DeviceError { reason, .. } => reason.clone(),
+        }
+        assert reason == "a different device answers at this address"
+    }
+}
+
+test "a backup keeps the field names of the TypeScript version" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let entry = BackupEntry { host: "192.0.2.1", name: "Lamp", mac: "02:00:00:00:00:01", voltage_cal: 220 }
+        let file = write_backup("backups", [entry])?
+        assert std.sys.Fs.read_text(file)?.contains("\"voltageCal\": 220")
+        assert read_backup(file)?[0].voltage_cal == 220
+    }
+}
+
+test "voltages are written without a trailing zero" {
+    assert volts_text(230.0) == "230"
+    assert volts_text(234.5) == "234.5"
+}
