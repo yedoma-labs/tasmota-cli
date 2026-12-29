@@ -7,7 +7,17 @@
       "@semantic-release/github",
       {
         "assets": [
-          { "path": "dist/tasmota-cli.mjs", "label": "tasmota-cli.mjs (requires Node 24+)" }
+          { "path": "dist/tasmota-cli-linux-x64", "label": "tasmota-cli-linux-x64 (Linux x86-64)" },
+          {
+            "path": "dist/tasmota-cli-linux-arm64",
+            "label": "tasmota-cli-linux-arm64 (Linux arm64)"
+          },
+          {
+            "path": "dist/tasmota-cli-macos-arm64",
+            "label": "tasmota-cli-macos-arm64 (macOS, Apple Silicon)"
+          },
+          { "path": "dist/tasmota-cli.mjs", "label": "tasmota-cli.mjs (requires Node 24+)" },
+          { "path": "dist/SHA256SUMS", "label": "SHA256SUMS" }
         ],
         "successComment": false,
         "failComment": false,
