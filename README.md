@@ -26,7 +26,7 @@ chmod +x tasmota-cli-linux-x64
 ./tasmota-cli-linux-x64 --help
 ```
 
-`SHA256SUMS` lists the checksums. The macOS program is not signed: if you download it with a browser, run `xattr -d com.apple.quarantine tasmota-cli-macos-arm64` once.
+`SHA256SUMS` lists the checksums. The macOS program is signed with a Developer ID and notarized by Apple. macOS checks that online the first time it starts.
 
 Or a single file that needs Node 24 or later:
 
