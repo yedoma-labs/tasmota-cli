@@ -33,14 +33,17 @@ For devices with a web password, add `"env": { "TASMOTA_PASSWORD": "…" }` to t
 
 ## Tools
 
-| Tool           | Arguments                                                                   | Changes devices            |
-| -------------- | --------------------------------------------------------------------------- | -------------------------- |
-| `scan`         | `hosts`, `exclude`, `subnet`                                                | no                         |
-| `calibrate`    | `voltage`, `current_ma`, `power_w`, `dry_run`, `hosts`, `exclude`, `subnet` | only with `dry_run: false` |
-| `list_backups` | none                                                                        | no                         |
-| `restore`      | `file`, `hosts`, `exclude`                                                  | yes                        |
+| Tool            | Arguments                                                                                              | Changes devices                  |
+| --------------- | ------------------------------------------------------------------------------------------------------ | -------------------------------- |
+| `scan`          | `hosts`, `exclude`, `subnet`                                                                           | no                               |
+| `firmware`      | `hosts`, `exclude`, `subnet`                                                                           | no                               |
+| `calibrate`     | `voltage`, `current_ma`, `power_w`, `frequency_hz`, `channel`, `dry_run`, `hosts`, `exclude`, `subnet` | only with `dry_run: false`       |
+| `list_backups`  | none                                                                                                   | no                               |
+| `restore`       | `file`, `hosts`, `exclude`                                                                             | yes                              |
+| `backup_config` | `hosts`, `exclude`, `subnet`                                                                           | no, writes files on this machine |
+| `upgrade`       | `hosts` (required), `dry_run`                                                                          | only with `dry_run: false`       |
 
-All arguments are optional except `file` of `restore`. `scan` returns the same structure as `tasmota-cli scan --json` as `structuredContent`. `calibrate` and `restore` return the lines the command line prints.
+`file` of `restore` and `hosts` of `upgrade` are required, everything else is optional. `scan` and `firmware` return the same structure as with `--json` as `structuredContent`; the other tools return the lines the command line prints.
 
 ## Example
 
@@ -62,10 +65,12 @@ All arguments are optional except `file` of `restore`. `scan` returns the same s
 
 An agent can be steered by text it reads, so the server limits what it can ask for:
 
-- `calibrate` is a dry run unless `dry_run` is `false`. A backup is written before the first change.
+- `calibrate` and `upgrade` are dry runs unless `dry_run` is `false`. A backup is written before the first change.
+- `upgrade` only takes devices named one by one, installs from the address already set on the device and stops at the first failure.
+- `backup_config` saves files that hold Wi-Fi and MQTT passwords; their content is never returned to the agent.
 - `hosts`, `exclude` and `subnet` take private IPv4 addresses only, so the web password cannot be sent to a server on the internet.
 - `restore` only reads files that are listed by `list_backups`.
 - The password comes from the environment, never from the agent, and is not part of any output.
 - There is no tool to switch relays or to send arbitrary Tasmota commands.
 
-The tools are marked as read-only or destructive, so a client can ask you before it runs one. Let it ask for `calibrate` and `restore`.
+The tools are marked as read-only or destructive, so a client can ask you before it runs one. Let it ask for `calibrate`, `restore` and `upgrade`.

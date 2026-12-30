@@ -9,12 +9,21 @@ pub struct HttpFailure {
     reason: str
 }
 
+/// A file of the web interface.
+pub struct Download {
+    status: u64
+    content_type: str
+    body: Vec<u8>
+}
+
 /// The network as this program uses it, so tests can replace it.
 pub shareable service Transport {
     /// Quick check whether something listens on the HTTP port, so unused addresses cost little time.
     fn listening(host: str) -> bool;
     /// Body of `GET http://<host>/cm?<query>`. Redirects are not followed.
     fn fetch(host: str, query: str, timeout_ms: u64) -> str fails { HttpFailure };
+    /// `GET http://<host>/<path>`, as if it came from the device's own pages. Redirects are not followed.
+    fn download(host: str, path: str, authorization: Option<str>, timeout_ms: u64) -> Download fails { HttpFailure };
 }
 
 priv fn split_host(host: str) -> (str, u64) {
@@ -82,6 +91,29 @@ pub layer Transport.Live: Transport needs { http.Client, std.sys.Net, std.sys.Dn
         } catch {
             std.Malformed { .. } => fail HttpFailure { timed_out: false, reason: "unexpected response" },
             HttpFailure { timed_out, reason } => fail HttpFailure { timed_out, reason: reason.clone() },
+            error => fail failure_of(error),
+        }
+    }
+
+    fn download(host: str, path: str, authorization: Option<str>, timeout_ms: u64) -> Download fails { HttpFailure } {
+        let limit = http.ClientTimeout {
+            connect_ms: timeout_ms
+            headers_ms: timeout_ms
+            total_ms: timeout_ms
+            idle_ms: timeout_ms
+        }
+        try {
+            // Newer firmware only answers requests that come from its own pages.
+            let request = http.ClientRequest.get("http://$host/$path").with_header("Referer", "http://$host/")?
+            if authorization is .Some(value) { request = request.with_header("Authorization", value)? }
+            let response = http.Client.execute(request.with_timeout(limit))?
+            Download {
+                status: response.status.to_u64()
+                content_type: response.headers.get("content-type") ?? ""
+                body: response.body.clone()
+            }
+        } catch {
+            http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => fail HttpFailure { timed_out: false, reason: "request failed" },
             error => fail failure_of(error),
         }
     }

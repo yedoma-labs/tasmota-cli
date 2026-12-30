@@ -39,7 +39,14 @@ const schema = (properties: Json, required: string[] = []) => ({
   additionalProperties: false,
 });
 
-export const TOOLS = [
+interface Tool {
+  name: string;
+  description: string;
+  inputSchema: ReturnType<typeof schema>;
+  annotations: Record<string, boolean>;
+}
+
+export const TOOLS: Tool[] = [
   {
     name: "scan",
     description:
@@ -61,6 +68,13 @@ export const TOOLS = [
       },
       current_ma: { type: "number", minimum: 10, maximum: 20000, description: "Milliampere" },
       power_w: { type: "number", minimum: 1, maximum: 4000, description: "Watt" },
+      frequency_hz: { type: "number", minimum: 45, maximum: 65, description: "Hertz" },
+      channel: {
+        type: "integer",
+        minimum: 1,
+        maximum: 2,
+        description: "Channel of a two-channel device, needed for current and power there",
+      },
       dry_run: { type: "boolean", description: "Default true" },
     }),
     annotations: { destructiveHint: true, openWorldHint: false },
@@ -85,6 +99,36 @@ export const TOOLS = [
     annotations: { destructiveHint: true, openWorldHint: false },
   },
 ];
+
+TOOLS.push(
+  {
+    name: "firmware",
+    description:
+      "Read firmware version, hardware and update address of Tasmota devices. Changes nothing.",
+    inputSchema: schema(SELECTION),
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  },
+  {
+    name: "backup_config",
+    description:
+      "Save the configuration of Tasmota devices to files on this machine. The files hold Wi-Fi and MQTT passwords; their content is not returned.",
+    inputSchema: schema(SELECTION),
+    annotations: { destructiveHint: false, openWorldHint: false },
+  },
+  {
+    name: "upgrade",
+    description:
+      "Install the firmware at each device's update address, which restarts it. By default a dry run; set dry_run to false only when the user wants these devices upgraded. The configuration is saved first.",
+    inputSchema: schema(
+      {
+        hosts: strings("Private IPv4 addresses of the devices to upgrade"),
+        dry_run: { type: "boolean", description: "Default true" },
+      },
+      ["hosts"],
+    ),
+    annotations: { destructiveHint: true, openWorldHint: true },
+  },
+);
 
 class ToolError extends Error {}
 
@@ -145,6 +189,13 @@ async function argumentsFor(name: string, args: Json, dir: string): Promise<stri
   if (unknown) throw new ToolError(`unknown argument: ${unknown}`);
 
   if (name === "scan") return ["scan", "--json", ...selection(args)];
+  if (name === "firmware") return ["firmware", "--json", ...selection(args)];
+  if (name === "backup_config") return ["backup-config", ...selection(args)];
+  if (name === "upgrade") {
+    if (args.hosts === undefined) throw new ToolError("hosts is required");
+    const dry = args.dry_run === false ? [] : ["--dry-run"];
+    return ["upgrade", ...selection(args), ...dry];
+  }
   if (name === "restore") {
     const { file } = args;
     if (typeof file !== "string" || !(await listBackups(dir)).includes(file)) {
@@ -158,6 +209,8 @@ async function argumentsFor(name: string, args: Json, dir: string): Promise<stri
     ["voltage", "--voltage"],
     ["current_ma", "--current"],
     ["power_w", "--power"],
+    ["frequency_hz", "--frequency"],
+    ["channel", "--channel"],
   ] as const) {
     const value = args[key];
     if (value === undefined) continue;
@@ -187,7 +240,9 @@ async function callTool(name: string, args: Json, context: Context, options: Ser
     });
     const text = lines.join("\n");
     // A scan with unreachable hosts still has a result.
-    if (name === "scan" && code < 2) return answer(text, false, JSON.parse(text));
+    if ((name === "scan" || name === "firmware") && code < 2) {
+      return answer(text, false, JSON.parse(text));
+    }
     return answer(text, code !== 0);
   } catch (error) {
     if (error instanceof ToolError) return answer(error.message, true);

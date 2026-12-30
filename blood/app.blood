@@ -4,12 +4,13 @@ const DEVICE_CONCURRENCY: u64 = 20
 
 /// Find Tasmota devices and calibrate their energy readings.
 ///
-/// Commands: scan (read-only), calibrate, restore <file>, mcp (serve AI agents on stdio).
+/// Commands: scan and firmware (read-only), calibrate, restore <file>, backup-config, upgrade,
+/// mcp (serve AI agents on stdio).
 /// Device web password: environment variables TASMOTA_PASSWORD and TASMOTA_USER.
 @derive(cli.Command)
 @cli.Command(name: "tasmota-cli")
 pub struct Args {
-    @cli.Command(positional: true, help: "scan, calibrate, restore <file> or mcp")
+    @cli.Command(positional: true, help: "scan, calibrate, restore <file>, firmware, backup-config, upgrade or mcp")
     command: Vec<str>,
     @cli.Command(help: "Target voltage for calibrate, 100 to 260 (default: 230)")
     voltage: Option<str>,
@@ -19,7 +20,13 @@ pub struct Args {
     power: Option<str>,
     @cli.Command(help: "Show the version")
     version: bool,
-    @cli.Command(help: "scan: print devices and readings as JSON")
+    @cli.Command(help: "calibrate: mains frequency in Hz, 45 to 65")
+    frequency: Option<str>,
+    @cli.Command(help: "calibrate: only this channel of a two-channel device, 1 or 2")
+    channel: Option<str>,
+    @cli.Command(help: "upgrade: every device that is found")
+    all: bool,
+    @cli.Command(help: "scan, firmware: print JSON")
     json: bool,
     @cli.Command(help: "Network to search (default: the network of this machine)")
     subnet: Option<str>,
@@ -27,7 +34,7 @@ pub struct Args {
     host: Vec<str>,
     @cli.Command(help: "Skip this device, can be repeated")
     exclude: Vec<str>,
-    @cli.Command(help: "calibrate: show what would change without changing it")
+    @cli.Command(help: "calibrate, upgrade: show what would change without changing it")
     dry_run: bool,
     @cli.Command(help: "Where backups are stored (default: backups, for mcp: ~/.tasmota-cli/backups)")
     backup_dir: Option<str>,
@@ -115,21 +122,39 @@ pub fn volts_text(value: f64) -> str {
     text
 }
 
+priv fn shown(reading: Option<std.json.Value>) -> str {
+    if reading is .Some(value) { return cal_text(value) }
+    "?"
+}
+
+priv fn reading_of(device: Device, metric: Metric) -> Option<std.json.Value> {
+    match metric {
+        .Voltage => device.voltage.clone(),
+        .Current => device.current.clone(),
+        .Power => device.power.clone(),
+        .Frequency => device.frequency.clone(),
+    }
+}
+
 priv fn describe(device: Device) -> str {
-    let reading = match device.voltage {
-        .Some(volts) => {
-            let text = "${volts_text(volts)} V"
-            if device.current is .Some(amps) { text.push("  ${volts_text(amps)} A") }
-            if device.power is .Some(watts) { text.push("  ${volts_text(watts)} W") }
-            text
-        },
-        .None => "no energy metering",
+    let reading = if device.voltage.is_some() {
+        let text = "${shown(device.voltage)} V"
+        if device.current.is_some() { text.push("  ${shown(device.current)} A") }
+        if device.power.is_some() { text.push("  ${shown(device.power)} W") }
+        if device.frequency.is_some() { text.push("  ${shown(device.frequency)} Hz") }
+        text
+    } else {
+        "no energy metering"
     }
     "${device.host}  ${device.name}  ${device.version}  $reading"
 }
 
+priv fn label(device: Device, channel: u64) -> str {
+    if channels_of(device) > 1 { "${device.name} ch$channel" } else { device.name.clone() }
+}
+
 enum Saved {
-    Ready { entry: BackupEntry }
+    Ready { entry: BackupEntry, index: u64 }
     Failed { line: str }
 }
 
@@ -145,9 +170,10 @@ priv fn goals_of(args: Args) -> Vec<Goal> fails { UsageError } {
         fail UsageError { reason: "--current and --power need exactly one --host: the load differs per device" }
     }
     let goals: Vec<Goal> = []
+    let other = load || args.frequency.is_some()
     match args.voltage {
         .Some(raw) => goals.push(Goal { metric: .Voltage, value: number_option("voltage", raw, 100.0, 260.0)? }),
-        .None => if !load { goals.push(Goal { metric: .Voltage, value: 230.0 }) },
+        .None => if !other { goals.push(Goal { metric: .Voltage, value: 230.0 }) },
     }
     if args.current is .Some(raw) {
         goals.push(Goal { metric: .Current, value: number_option("current", raw, 10.0, 20000.0)? })
@@ -155,15 +181,25 @@ priv fn goals_of(args: Args) -> Vec<Goal> fails { UsageError } {
     if args.power is .Some(raw) {
         goals.push(Goal { metric: .Power, value: number_option("power", raw, 1.0, 4000.0)? })
     }
+    if args.frequency is .Some(raw) {
+        goals.push(Goal { metric: .Frequency, value: number_option("frequency", raw, 45.0, 65.0)? })
+    }
     goals
 }
 
-priv fn calibrate_one(entry: BackupEntry, goals: Vec<Goal>, options: ClientOptions, verify: VerifyOptions) -> Outcome needs { Transport, std.sys.Clock } {
+/// A device whose backup and calibration can go ahead.
+struct Planned {
+    device: Device
+    steps: Vec<Step>
+}
+
+priv fn calibrate_one(item: Planned, entry: BackupEntry, options: ClientOptions, verify: VerifyOptions) -> Outcome needs { Transport, std.sys.Clock } {
     let lines: Vec<str> = []
     try {
-        for goal in goals {
+        for step in item.steps {
+            let goal = step.goal
             let unit = unit_of(goal.metric)
-            let result = calibrate(entry.host, goal, options, verify)?
+            let result = calibrate(entry.host, step, options, verify)?
             if !result.ok {
                 let after = match result.after {
                     .Some(reading) => volts_text(reading),
@@ -174,8 +210,9 @@ priv fn calibrate_one(entry: BackupEntry, goals: Vec<Goal>, options: ClientOptio
             }
             let before = volts_text(result.before)
             let after = volts_text(result.after ?? 0.0)
-            let old = saved_cal(entry, goal.metric) ?? 0
-            lines.push("✓ ${entry.name}: $before $unit -> $after $unit (${metric_name(goal.metric)}Cal $old -> ${result.cal})")
+            let old = volts_text(value_at(saved_cal(entry, goal.metric), step.channel) ?? 0.0)
+            let cal = volts_text(result.cal)
+            lines.push("✓ ${label(item.device, step.channel)}: $before $unit -> $after $unit (${metric_name(goal.metric)}Cal $old -> $cal)")
         }
         Outcome { lines, ok: true }
     } catch {
@@ -188,14 +225,14 @@ priv fn calibrate_one(entry: BackupEntry, goals: Vec<Goal>, options: ClientOptio
 
 priv fn restored_line(entry: BackupEntry) -> str {
     let values: Vec<str> = []
-    let metrics: Vec<Metric> = [.Voltage, .Current, .Power]
+    let metrics: Vec<Metric> = [.Voltage, .Current, .Power, .Frequency]
     for metric in metrics {
-        if saved_cal(entry, metric) is .Some(value) { values.push("${metric_name(metric)}Cal $value") }
+        if saved_cal(entry, metric) is .Some(value) { values.push("${metric_name(metric)}Cal ${cal_text(value)}") }
     }
     "✓ ${entry.name}: ${std.text.join(values, ", ")}"
 }
 
-priv fn run_calibrate(devices: Vec<Device>, goals: Vec<Goal>, args: Args, options: ClientOptions, verify: VerifyOptions) -> u64 needs { Transport, std.tasks.Tasks, Output, std.sys.Fs, std.sys.Clock } fails { UsageError } {
+priv fn run_calibrate(devices: Vec<Device>, goals: Vec<Goal>, channel: Option<u64>, args: Args, options: ClientOptions, verify: VerifyOptions) -> u64 needs { Transport, std.tasks.Tasks, Output, std.sys.Fs, std.sys.Clock } fails { UsageError } {
     let metering: Vec<Device> = []
     for device in devices {
         if device.voltage.is_some() {
@@ -204,39 +241,51 @@ priv fn run_calibrate(devices: Vec<Device>, goals: Vec<Goal>, args: Args, option
             print("- ${device.name}: skipped, no energy metering")
         }
     }
+    let failed: u64 = 0
+    let planned: Vec<Planned> = []
+    for device in metering {
+        try {
+            planned.push(Planned { device: device.clone(), steps: plan(device, goals, channel)? })
+        } catch {
+            DeviceError { reason, .. } => {
+                print("x ${device.name}: $reason")
+                failed += 1
+            },
+        }
+    }
+
     if args.dry_run {
-        for device in metering {
-            for goal in goals {
-                let now = match goal.metric {
-                    .Voltage => device.voltage,
-                    .Current => device.current,
-                    .Power => device.power,
-                }
-                let shown = match now {
+        for item in planned {
+            for step in item.steps {
+                let goal = step.goal
+                let unit = unit_of(goal.metric)
+                let now = match value_at(reading_of(item.device, goal.metric), step.channel) {
                     .Some(reading) => volts_text(reading),
                     .None => "?",
                 }
-                let unit = unit_of(goal.metric)
-                print("~ ${device.name}: $shown $unit -> ${volts_text(expected(goal))} $unit")
+                print("~ ${label(item.device, step.channel)}: $now $unit -> ${volts_text(expected(goal))} $unit")
             }
         }
-        print("Dry run: ${metering.len()} device(s) would be calibrated")
-        return 0
+        print("Dry run: ${planned.len()} device(s) would be calibrated")
+        return failed
     }
 
     // Every backup is on disk before the first device is changed.
-    let saved = std.tasks.for_n_bounded<Saved>(metering.len(), DEVICE_CONCURRENCY, { i =>
+    let saved = std.tasks.for_n_bounded<Saved>(planned.len(), DEVICE_CONCURRENCY, { i =>
         try {
-            Saved.Ready(create_backup(metering[i], goals, options)?)
+            Saved.Ready { entry: create_backup(planned[i].device, goals, options)?, index: i }
         } catch {
-            DeviceError { reason, .. } => Saved.Failed("x ${metering[i].name}: $reason"),
+            DeviceError { reason, .. } => Saved.Failed("x ${planned[i].device.name}: $reason"),
         }
     })
     let entries: Vec<BackupEntry> = []
-    let failed: u64 = 0
+    let ready: Vec<u64> = []
     for item in saved {
         match item {
-            .Ready(entry) => entries.push(entry.clone()),
+            .Ready { entry, index } => {
+                entries.push(entry.clone())
+                ready.push(index)
+            },
             .Failed(line) => {
                 print(line)
                 failed += 1
@@ -253,7 +302,7 @@ priv fn run_calibrate(devices: Vec<Device>, goals: Vec<Goal>, args: Args, option
     }
 
     let outcomes = std.tasks.for_n_bounded<Outcome>(entries.len(), DEVICE_CONCURRENCY, { i =>
-        calibrate_one(entries[i], goals, options, verify)
+        calibrate_one(planned[ready[i]], entries[i], options, verify)
     })
     for outcome in outcomes {
         for line in outcome.lines {
@@ -294,6 +343,126 @@ priv fn run_restore(file: str, args: Args, options: ClientOptions) -> u64 needs 
     failed
 }
 
+enum ConfigResult {
+    Ok { line: str }
+    Failed { line: str }
+}
+
+/// Saves the configuration of every device; returns those that worked.
+priv fn save_configs(devices: Vec<Device>, args: Args, options: ClientOptions) -> Vec<Device> needs { Transport, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, Output } fails { UsageError } {
+    if devices.is_empty() { return [] }
+    let base = args.backup_dir.clone() ?? "backups"
+    let stamp = std.time.format_rfc3339(std.sys.Clock.wall()).replace(":", "-")
+    let dir = std.path.join(base, "config-$stamp")
+    try {
+        std.sys.Fs.make_dir_all(base)?
+        // 0o700: the files hold passwords.
+        std.sys.Fs.create_dir_mode(dir, 448)?
+    } catch {
+        std.sys.IoError { .. } => fail UsageError { reason: "cannot create $dir" },
+    }
+    let results = std.tasks.for_n_bounded<ConfigResult>(devices.len(), DEVICE_CONCURRENCY, { i =>
+        try {
+            let saved = backup_config(devices[i], dir, options)?
+            ConfigResult.Ok("✓ ${devices[i].name}: ${saved.file} (${saved.bytes} bytes)")
+        } catch {
+            DeviceError { reason, .. } => ConfigResult.Failed("x ${devices[i].name}: no configuration backup: $reason"),
+        }
+    })
+    let ready: Vec<Device> = []
+    for i in 0..devices.len() {
+        match results[i] {
+            .Ok(line) => {
+                print(line)
+                ready.push(devices[i].clone())
+            },
+            .Failed(line) => print(line),
+        }
+    }
+    ready
+}
+
+/// What `firmware --json` prints.
+@derive(std.Json)
+struct FirmwareReport {
+    devices: Vec<Firmware>
+    problems: Vec<str>
+}
+
+priv fn run_firmware(devices: Vec<Device>, args: Args, options: ClientOptions, warnings: Vec<str>) -> u64 needs { Transport, Output } {
+    let list: Vec<Firmware> = []
+    let errors: Vec<str> = []
+    for device in devices {
+        try {
+            list.push(read_firmware(device, options)?)
+        } catch {
+            DeviceError { reason, .. } => errors.push("${device.name}: $reason"),
+        }
+    }
+    if args.json {
+        let problems = warnings.clone()
+        for error in errors {
+            problems.push(error.clone())
+        }
+        print(std.json.encode(FirmwareReport { devices: list.clone(), problems }))
+        return errors.len()
+    }
+    for item in list {
+        print("${item.host}  ${item.name}  ${item.version}  ${item.hardware}  ${item.ota_url}")
+    }
+    for error in errors {
+        print("x $error")
+    }
+    print("${list.len()} device(s) found")
+    errors.len()
+}
+
+/// One device after the other, and none after a failure: a bad update address must not hit all.
+priv fn run_upgrade(devices: Vec<Device>, args: Args, options: ClientOptions) -> u64 needs { Transport, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, Output } fails { UsageError } {
+    let failed: u64 = 0
+    if args.dry_run {
+        for device in devices {
+            try {
+                let firmware = read_firmware(device, options)?
+                print("~ ${device.name}: ${device.version} would install ${firmware.ota_url}")
+            } catch {
+                DeviceError { reason, .. } => {
+                    print("x ${device.name}: $reason")
+                    failed += 1
+                },
+            }
+        }
+        print("Dry run: ${devices.len() - failed} device(s) would be upgraded")
+        return failed
+    }
+
+    let ready = save_configs(devices, args, options)?
+    let upgraded: u64 = 0
+    failed = devices.len() - ready.len()
+    for i in 0..ready.len() {
+        let ok = false
+        try {
+            let version = upgrade(ready[i].host, options, VerifyOptions { attempts: UPGRADE_ATTEMPTS, interval_ms: UPGRADE_INTERVAL_MS })?
+            print("✓ ${ready[i].name}: ${ready[i].version} -> $version")
+            ok = true
+        } catch {
+            DeviceError { reason, .. } => print("x ${ready[i].name}: $reason"),
+        }
+        if ok {
+            upgraded += 1
+        } else {
+            failed += 1
+            for k in i + 1..ready.len() {
+                print("- ${ready[k].name}: not upgraded after the failure")
+                failed += 1
+            }
+            break
+        }
+    }
+    print("$upgraded upgraded, $failed failed")
+    failed
+}
+
 /// Runs the CLI. Exit code: 0 success, 1 at least one device failed, 2 wrong usage.
 pub fn run(args: Args, verify: VerifyOptions) -> u8 needs { Transport, std.tasks.Tasks, Output, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } {
     if args.version {
@@ -310,38 +479,65 @@ pub fn run(args: Args, verify: VerifyOptions) -> u8 needs { Transport, std.tasks
             password: std.sys.Env.var("TASMOTA_PASSWORD")
         }
 
-        if args.json && command != "scan" { fail UsageError { reason: "--json only works with scan" } }
+        if args.json && command != "scan" && command != "firmware" {
+            fail UsageError { reason: "--json only works with scan and firmware" }
+        }
+        if args.all && command != "upgrade" { fail UsageError { reason: "--all only works with upgrade" } }
+        let channel: Option<u64> = match args.channel {
+            .Some(raw) => .Some(number_option("channel", raw, 1.0, 2.0)?.to_u64()),
+            .None => .None,
+        }
         if command == "restore" {
             if args.command.len() != 2 { fail UsageError { reason: "restore needs exactly one backup file" } }
-            if args.dry_run { fail UsageError { reason: "--dry-run only works with calibrate" } }
+            if args.dry_run { fail UsageError { reason: "--dry-run only works with calibrate and upgrade" } }
             return if run_restore(args.command[1], args, options)? > 0 { 1 } else { 0 }
         }
-        if (command != "scan" && command != "calibrate") || args.command.len() > 1 {
+        let commands: Vec<str> = ["scan", "calibrate", "firmware", "backup-config", "upgrade"]
+        if !commands.contains(command) || args.command.len() > 1 {
             fail UsageError { reason: "Unknown command: ${std.text.join(args.command, " ")}" }
         }
 
-        if command == "scan" && args.json {
+        if command == "upgrade" && args.host.is_empty() && !args.all {
+            fail UsageError { reason: "upgrade needs --host or --all" }
+        }
+        if args.dry_run && command != "calibrate" && command != "upgrade" {
+            fail UsageError { reason: "--dry-run only works with calibrate and upgrade" }
+        }
+
+        let found = Found { devices: [], problems: 0 }
+        let warnings: Vec<str> = []
+        if args.json {
             // Only the JSON goes out, so what the search prints is kept and its warnings become part of it.
-            let found = Found { devices: [], problems: 0 }
-            let warnings: Vec<str> = []
             provide { Output.Buffer } {
                 found = find_devices(args, options)?
                 for line in Output.take() {
                     if line.starts_with("! ") { warnings.push(line[2..line.len()].clone()) }
                 }
             }
-            print(std.json.encode(ScanReport { devices: found.devices.clone(), problems: warnings }))
-            return if found.problems > 0 { 1 } else { 0 }
+        } else {
+            found = find_devices(args, options)?
         }
-        let found = find_devices(args, options)?
+        let failed: u64 = 0
         if command == "scan" {
-            for device in found.devices {
-                print(describe(device))
+            if args.json {
+                print(std.json.encode(ScanReport { devices: found.devices.clone(), problems: warnings }))
+            } else {
+                for device in found.devices {
+                    print(describe(device))
+                }
+                print("${found.devices.len()} device(s) found")
             }
-            print("${found.devices.len()} device(s) found")
-            return if found.problems > 0 { 1 } else { 0 }
+        } else if command == "firmware" {
+            failed = run_firmware(found.devices, args, options, warnings)
+        } else if command == "backup-config" {
+            let saved = save_configs(found.devices, args, options)?
+            failed = found.devices.len() - saved.len()
+            print("${saved.len()} saved, $failed failed")
+        } else if command == "upgrade" {
+            failed = run_upgrade(found.devices, args, options)?
+        } else {
+            failed = run_calibrate(found.devices, goals, channel, args, options, verify)?
         }
-        let failed = run_calibrate(found.devices, goals, args, options, verify)?
         if failed + found.problems > 0 { 1 } else { 0 }
     } catch {
         UsageError { reason } => {

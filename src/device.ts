@@ -2,24 +2,38 @@ import { connect } from "node:net";
 import { AuthRequiredError, type ClientOptions, section, TasmotaClient } from "./client.ts";
 import { mapLimit } from "./pool.ts";
 
+export { section };
+
 const SCAN_CONCURRENCY = 64;
 const CONNECT_TIMEOUT_MS = 2500;
+
+/** A measured value; devices with several channels or phases report one per channel. */
+export type Reading = number | number[];
+
+export const valueAt = (reading: Reading | undefined, channel: number): number | undefined =>
+  Array.isArray(reading) ? reading[channel - 1] : reading;
+
+export const channelsOf = ({ voltage, current, power }: Device): number =>
+  Math.max(1, ...[voltage, current, power].map((r) => (Array.isArray(r) ? r.length : 1)));
 
 export interface Device {
   host: string;
   name: string;
   mac: string;
   version: string;
-  /** Measured voltage; undefined without (single-phase) energy metering. */
-  voltage: number | undefined;
+  hardware: string;
+  /** Volt; undefined without energy metering. */
+  voltage: Reading | undefined;
   /** Ampere. */
-  current?: number;
+  current?: Reading;
   /** Watt. */
-  power?: number;
+  power?: Reading;
+  /** Hertz. */
+  frequency?: Reading;
   /** Energy of today in kWh. */
-  today?: number;
+  today?: Reading;
   /** Energy since the last reset in kWh. */
-  total?: number;
+  total?: Reading;
 }
 
 export interface ScanResult {
@@ -32,22 +46,28 @@ export interface ScanResult {
 
 const text = (value: unknown): string => (typeof value === "string" ? value : "");
 
-const number = (value: unknown): number | undefined =>
-  typeof value === "number" ? value : undefined;
+const reading = (value: unknown): Reading | undefined => {
+  if (typeof value === "number") return value;
+  if (Array.isArray(value) && value.length > 0 && value.every((v) => typeof v === "number")) {
+    return value;
+  }
+  return undefined;
+};
 
 export async function readValue(
   client: TasmotaClient,
-  field: "voltage" | "current" | "power",
-): Promise<number | undefined> {
+  field: "voltage" | "current" | "power" | "frequency",
+): Promise<Reading | undefined> {
   const status = await client.command("Status 10");
   const energy = section(section(status, "StatusSNS"), "ENERGY");
-  return number(energy[`${field[0]?.toUpperCase()}${field.slice(1)}`]);
+  return reading(energy[`${field[0]?.toUpperCase()}${field.slice(1)}`]);
 }
 
 /** Reads a device; undefined if the host answers but is not a Tasmota device. */
 export async function readDevice(client: TasmotaClient): Promise<Device | undefined> {
   const status = await client.command("Status 0");
-  const version = text(section(status, "StatusFWR").Version);
+  const firmware = section(status, "StatusFWR");
+  const version = text(firmware.Version);
   if (!version) return undefined;
   const energy = section(section(status, "StatusSNS"), "ENERGY");
   return {
@@ -55,11 +75,13 @@ export async function readDevice(client: TasmotaClient): Promise<Device | undefi
     name: text(section(status, "Status").DeviceName) || client.host,
     mac: text(section(status, "StatusNET").Mac),
     version,
-    voltage: number(energy.Voltage),
-    current: number(energy.Current),
-    power: number(energy.Power),
-    today: number(energy.Today),
-    total: number(energy.Total),
+    hardware: text(firmware.Hardware),
+    voltage: reading(energy.Voltage),
+    current: reading(energy.Current),
+    power: reading(energy.Power),
+    frequency: reading(energy.Frequency),
+    today: reading(energy.Today),
+    total: reading(energy.Total),
   };
 }
 

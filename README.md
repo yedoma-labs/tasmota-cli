@@ -2,7 +2,7 @@
 
 # tasmota-cli
 
-**Find your [Tasmota](https://tasmota.github.io/docs/) devices and make their energy readings right.**
+**Find your [Tasmota](https://tasmota.github.io/docs/) devices, make their energy readings right and keep them up to date.**
 From the terminal, from scripts, or from your AI agent.
 
 [![status](https://github.com/yedoma-labs/tasmota-cli/actions/workflows/release.yml/badge.svg?branch=main)](https://github.com/yedoma-labs/tasmota-cli/actions/workflows/release.yml)
@@ -32,7 +32,8 @@ Searching 192.168.1.23/24 ...
 ## Features
 
 - 🔎 **Finds devices by itself**: no list of addresses, no MQTT broker, no cloud.
-- ⚡ **Calibrates voltage** on all devices at once, and **current and power** on a single one.
+- ⚡ **Calibrates voltage and frequency** on all devices at once, and **current and power** on a single one, also on two-channel devices.
+- 🧰 **Looks after the fleet**: firmware versions at a glance, configuration backups and careful upgrades.
 - 💾 **Backs up before it changes anything**, and restores only to the same device (checked by MAC).
 - 🤖 **MCP server built in**, so Claude and other agents can use it, with a dry run by default.
 - 📦 **One program, nothing to install besides it**, signed and notarized on macOS.
@@ -118,6 +119,53 @@ Backup: backups/voltage-2026-12-30T09-20-02.554Z.json
 
 `--current` is in milliampere, `--power` in watt. Add `--voltage` to calibrate all three in one go.
 
+### Two channels and more
+
+Devices with several channels or phases show one value per channel:
+
+```console
+$ tasmota-cli scan --host 192.168.1.50
+192.168.1.50  Dual  16.1.0  230/230 V  0.2/0.4 A  40/80 W
+1 device(s) found
+$ tasmota-cli calibrate --host 192.168.1.50 --power 100 --channel 2
+Backup: backups/voltage-2026-12-30T09-31-02.118Z.json
+✓ Dual ch2: 80 W -> 100 W (PowerCal 12000 -> 15000)
+1 calibrated, 0 failed
+```
+
+On two-channel devices `--current` and `--power` need `--channel`. Tasmota keeps only one calibration for devices with three or more phases, so they are shown but not calibrated.
+
+### Calibrate the frequency
+
+```sh
+tasmota-cli calibrate --frequency 50      # for devices that report it
+```
+
+### Firmware and configuration
+
+```console
+$ tasmota-cli firmware
+192.168.1.40  Desk  16.1.0  ESP8266EX  http://ota.tasmota.com/tasmota/release/tasmota.bin.gz
+
+$ tasmota-cli backup-config
+✓ Desk: backups/config-2026-12-30T09-40-11.502Z/Desk_192.168.1.40.dmp (4096 bytes)
+1 saved, 0 failed
+
+$ tasmota-cli upgrade --host 192.168.1.40 --dry-run
+~ Desk: 16.1.0 would install http://ota.tasmota.com/tasmota/release/tasmota.bin.gz
+Dry run: 1 device(s) would be upgraded
+
+$ tasmota-cli upgrade --host 192.168.1.40
+✓ Desk: backups/config-2026-12-30T09-41-55.014Z/Desk_192.168.1.40.dmp (4096 bytes)
+✓ Desk: 16.1.0 -> 16.2.0
+1 upgraded, 0 failed
+```
+
+`upgrade` needs `--host` or `--all`. It installs what each device's `OtaUrl` points at, saves the configuration first, goes one device at a time and **stops at the first failure**.
+
+> [!WARNING]
+> The configuration files contain the Wi-Fi and MQTT passwords of the device. Only you can read their folder (not on Windows); do not share or commit them. To restore one, use _Restore Configuration_ in the device's web interface.
+
 ### Go back
 
 ```sh
@@ -167,11 +215,14 @@ Then ask: _“Which plug uses the most power right now?”_ or _“My mains volt
 | `--voltage <V>`       | Target voltage, 100 to 260. Default 230 if neither `--current` nor `--power` is given |
 | `--current <mA>`      | Measured current, 10 to 20000. Needs one `--host`                                     |
 | `--power <W>`         | Measured power, 1 to 4000. Needs one `--host`                                         |
+| `--frequency <Hz>`    | Mains frequency, 45 to 65                                                             |
+| `--channel <n>`       | Only this channel of a two-channel device, 1 or 2                                     |
+| `--all`               | `upgrade`: every device that is found                                                 |
 | `--subnet <CIDR>`     | Network to search, `/22` to `/30`                                                     |
 | `--host <address>`    | Only this device, can be repeated                                                     |
 | `--exclude <address>` | Skip this device, can be repeated                                                     |
-| `--dry-run`           | `calibrate`: show what would change                                                   |
-| `--json`              | `scan`: print JSON                                                                    |
+| `--dry-run`           | `calibrate`, `upgrade`: show what would change                                        |
+| `--json`              | `scan`, `firmware`: print JSON                                                        |
 | `--backup-dir <path>` | Where backups are stored, default `backups` (`mcp`: `~/.tasmota-cli/backups`)         |
 | `--version`           | Show the version                                                                      |
 | `--timeout <ms>`      | Time limit per request, default 15000                                                 |

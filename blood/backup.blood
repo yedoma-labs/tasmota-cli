@@ -21,10 +21,35 @@ pub fn write_backup(dir: str, entries: Vec<BackupEntry>) -> str needs { std.sys.
     path
 }
 
+priv fn is_cal(value: std.json.Value) -> bool {
+    let text = std.json.encode(value)
+    try {
+        let _ = std.json.decode<i64>(text)?
+        true
+    } catch {
+        std.json.Bad => try { std.json.decode<Vec<i64>>(text)?.len() == 2 } catch { std.json.Bad => false },
+    }
+}
+
+priv fn is_entry(entry: BackupEntry) -> bool {
+    let metrics: Vec<Metric> = [.Voltage, .Current, .Power, .Frequency]
+    for metric in metrics {
+        if saved_cal(entry, metric) is .Some(value) {
+            if !is_cal(value) { return false }
+        }
+    }
+    true
+}
+
 pub fn read_backup(file: str) -> Vec<BackupEntry> needs { std.sys.Fs } fails { BackupError } {
     try {
-        std.json.decode<Vec<BackupEntry>>(std.sys.Fs.read_text(file)?)?
+        let entries = std.json.decode<Vec<BackupEntry>>(std.sys.Fs.read_text(file)?)?
+        for entry in entries {
+            if !is_entry(entry) { fail BackupError { reason: "Not a valid backup: $file" } }
+        }
+        entries.clone()
     } catch {
+        BackupError { reason } => fail BackupError { reason: reason.clone() },
         std.json.Bad => fail BackupError { reason: "Not a valid backup: $file" },
         std.Malformed { .. } => fail BackupError { reason: "Not a valid backup: $file" },
         std.sys.IoError { .. } => fail BackupError { reason: "cannot read $file" },
