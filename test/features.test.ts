@@ -27,6 +27,8 @@ for (const target of targets) {
           done({ code, stdout, output: stdout + stderr });
         },
       );
+      // A command that does not read its input may be gone before it is closed (EPIPE).
+      child.stdin?.on("error", () => {});
       child.stdin?.end(input);
     });
 
