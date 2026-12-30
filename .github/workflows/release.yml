@@ -14,8 +14,7 @@ jobs:
   sign-macos:
     needs: check
     environment: release
-    # codesign and notarytool do not care about the processor, and hosted arm64 runners are often not available.
-    runs-on: macos-15-intel
+    runs-on: macos-latest
     timeout-minutes: 45
     steps:
       # The program that ci.yml built and tested.
@@ -45,6 +44,9 @@ jobs:
           codesign --force --options runtime --timestamp --identifier de.yedomalabs.tasmota-cli \
             --sign "Developer ID Application" --keychain "$RUNNER_TEMP/signing.keychain-db" "$program"
           codesign --verify --strict "$program"
+          # The hardened runtime must not keep the program from starting.
+          chmod +x "$program"
+          "./$program" --help > /dev/null
       - name: Notarize
         env:
           KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_KEY_BASE64 }}
