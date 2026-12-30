@@ -16,6 +16,7 @@
             "path": "dist/tasmota-cli-macos-arm64",
             "label": "tasmota-cli-macos-arm64 (macOS, Apple Silicon)"
           },
+          { "path": "dist/tasmota-cli-macos-x64", "label": "tasmota-cli-macos-x64 (macOS, Intel)" },
           {
             "path": "dist/tasmota-cli-windows-x64.exe",
             "label": "tasmota-cli-windows-x64.exe (Windows x86-64)"

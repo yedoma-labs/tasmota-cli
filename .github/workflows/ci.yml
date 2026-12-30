@@ -52,6 +52,8 @@ jobs:
           - name: macos-arm64
             os: macos-latest
             target: macos-arm64
+            # Also built here, because Blood itself does not run on Intel Macs.
+            cross: macos-x64
           # Blood's support for Windows is experimental.
           - name: windows-x64
             os: windows-latest
@@ -108,3 +110,36 @@ jobs:
           name: tasmota-cli-${{ matrix.name }}
           path: dist/tasmota-cli-${{ matrix.name }}${{ matrix.suffix }}
           if-no-files-found: error
+      - name: Build for Intel
+        if: matrix.cross
+        working-directory: blood
+        run: blood build --target ${{ matrix.cross }} -o ../dist/tasmota-cli-${{ matrix.cross }}
+      - uses: actions/upload-artifact@v7
+        if: matrix.cross
+        with:
+          name: tasmota-cli-${{ matrix.cross }}
+          path: dist/tasmota-cli-${{ matrix.cross }}
+          if-no-files-found: error
+
+  # The program for Intel Macs, tested on one.
+  intel:
+    name: test (macos-x64)
+    needs: blood
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: tasmota-cli-macos-x64
+          path: dist
+      # The TypeScript sources get the same version, as the tests run against both.
+      - run: scripts/set-version.sh "$EXPECTED_VERSION"
+      - run: chmod +x dist/tasmota-cli-macos-x64 && node --test test/blood.test.ts test/features.test.ts
+        env:
+          TASMOTA_CLI_BIN: dist/tasmota-cli-macos-x64
