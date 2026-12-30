@@ -1,6 +1,6 @@
 # AGENTS.md
 
-`tasmota-cli` finds Tasmota devices on the local network and calibrates their voltage readings. It exists twice with the same commands, output and backup format:
+`tasmota-cli` finds Tasmota devices on the local network and calibrates their energy readings, on the command line and as an MCP server (`docs/mcp.md`). It exists twice with the same commands, output and backup format:
 
 - `src/`, `test/`: TypeScript on Node 24 or later, no runtime dependencies. Check with `pnpm lint && pnpm typecheck && pnpm test`.
 - `blood/`: the same tool in Blood. A change in behaviour goes into both versions and their tests.
@@ -10,6 +10,7 @@
 - Commits follow Conventional Commits. A push to `main` releases automatically: `fix`/`perf` patch, `feat` minor, breaking changes major.
 - Never commit backups, passwords, IP or MAC addresses of real devices.
 - `calibrate` saves every backup before it changes the first device and never switches relays. The password only goes to hosts that ask for it and never appears in output.
+- The MCP tools run the CLI commands. Agents can only name private addresses, `calibrate` is a dry run unless told otherwise, and nothing else may write to standard output in `mcp` mode.
 
 ## Blood
 
@@ -17,7 +18,7 @@ In `blood/`: `blood test` while working; before finishing `blood check`, `blood 
 
 ```sh
 (cd blood && blood build -o ../dist/tasmota-cli)
-TASMOTA_CLI_BIN=dist/tasmota-cli node --test test/blood.test.ts
+TASMOTA_CLI_BIN=dist/tasmota-cli node --test test/blood.test.ts test/features.test.ts
 ```
 
 Blood is pre-alpha and changes without backward compatibility: look things up with `blood guide`, `blood guide std` (standard library signatures) and `blood guide list` (all topics) instead of relying on memory. The version is pinned in `blood/package.blood` and `.github/workflows/ci.yml`.

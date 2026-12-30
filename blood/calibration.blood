@@ -8,6 +8,55 @@ pub struct BackupEntry {
     mac: str
     @std.Json(rename: "voltageCal")
     voltage_cal: i64
+    @std.Json(rename: "currentCal", omit_empty: true)
+    current_cal: Option<i64> = .None
+    @std.Json(rename: "powerCal", omit_empty: true)
+    power_cal: Option<i64> = .None
+}
+
+/// What can be calibrated.
+@derive(Copy, Eq)
+pub enum Metric {
+    Voltage
+    Current
+    Power
+}
+
+/// A value to set: volt, milliampere or watt, as `VoltageSet`, `CurrentSet` and `PowerSet` take it.
+@derive(Copy)
+pub struct Goal {
+    metric: Metric
+    value: f64
+}
+
+priv fn metric_name(metric: Metric) -> str {
+    match metric {
+        .Voltage => "Voltage",
+        .Current => "Current",
+        .Power => "Power",
+    }
+}
+
+priv fn unit_of(metric: Metric) -> str {
+    match metric {
+        .Voltage => "V",
+        .Current => "A",
+        .Power => "W",
+    }
+}
+
+// The smallest difference the device can show.
+priv fn resolution_of(metric: Metric) -> f64 {
+    match metric {
+        .Voltage => 0.0,
+        .Current => 0.005,
+        .Power => 1.0,
+    }
+}
+
+/// The reading a device should show after calibrating.
+pub fn expected(goal: Goal) -> f64 {
+    if goal.metric == .Current { goal.value / 1000.0 } else { goal.value }
 }
 
 @derive(Copy)
@@ -22,56 +71,92 @@ pub struct VerifyOptions {
 pub struct CalibrationResult {
     before: f64
     after: Option<f64>
-    voltage_cal: i64
+    cal: i64
     ok: bool
 }
 
-pub fn read_voltage_cal(host: str, options: ClientOptions) -> i64 needs { Transport } fails { DeviceError } {
-    let body = std.bytes.of_str(run_command(host, "VoltageCal", options)?)
+/// Reads `VoltageCal`, `CurrentCal` or `PowerCal`.
+pub fn read_cal(host: str, metric: Metric, options: ClientOptions) -> i64 needs { Transport } fails { DeviceError } {
+    let command = "${metric_name(metric)}Cal"
+    let body = std.bytes.of_str(run_command(host, command, options)?)
     try {
-        std.json.Cursor.new(body).field("VoltageCal")?.as_i64()?
+        std.json.Cursor.new(body).field(command)?.as_i64()?
     } catch {
-        std.json.Bad => fail DeviceError { reason: "cannot read VoltageCal" },
+        std.json.Bad => fail DeviceError { reason: "cannot read $command" },
     }
 }
 
-pub fn create_backup(device: Device, options: ClientOptions) -> BackupEntry needs { Transport } fails { DeviceError } {
-    BackupEntry {
+pub fn create_backup(device: Device, goals: Vec<Goal>, options: ClientOptions) -> BackupEntry needs { Transport } fails { DeviceError } {
+    let entry = BackupEntry {
         host: device.host.clone()
         name: device.name.clone()
         mac: device.mac.clone()
-        voltage_cal: read_voltage_cal(device.host, options)?
+        voltage_cal: read_cal(device.host, .Voltage, options)?
+    }
+    for goal in goals {
+        match goal.metric {
+            .Voltage => {},
+            .Current => entry.current_cal = .Some(read_cal(device.host, .Current, options)?),
+            .Power => entry.power_cal = .Some(read_cal(device.host, .Power, options)?),
+        }
+    }
+    entry
+}
+
+/// The calibration value an entry holds for a metric.
+pub fn saved_cal(entry: BackupEntry, metric: Metric) -> Option<i64> {
+    match metric {
+        .Voltage => .Some(entry.voltage_cal),
+        .Current => entry.current_cal,
+        .Power => entry.power_cal,
     }
 }
 
-/// Sets the voltage reference and waits until the device reports the target voltage.
-pub fn calibrate(host: str, target: f64, options: ClientOptions, verify: VerifyOptions) -> CalibrationResult needs { Transport, std.sys.Clock } fails { DeviceError } {
-    let before = read_voltage(host, options)? ?? 0.0
-    if before == 0.0 { fail DeviceError { reason: "device measures no voltage (0 V)" } }
-    let _ = run_command(host, "VoltageSet ${volts_text(target)}", options)?
+/// Sets a reference value and waits until the device reports it.
+pub fn calibrate(host: str, goal: Goal, options: ClientOptions, verify: VerifyOptions) -> CalibrationResult needs { Transport, std.sys.Clock } fails { DeviceError } {
+    let name = metric_name(goal.metric)
+    let before = read_value(host, goal.metric, options)? ?? 0.0
+    if before == 0.0 {
+        let what = match goal.metric {
+            .Voltage => "voltage",
+            .Current => "current",
+            .Power => "power",
+        }
+        fail DeviceError { reason: "device measures no $what (0 ${unit_of(goal.metric)})" }
+    }
+    let _ = run_command(host, "${name}Set ${volts_text(goal.value)}", options)?
 
+    let target = expected(goal)
+    let share = target * verify.tolerance
+    let allowed = if share > resolution_of(goal.metric) { share } else { resolution_of(goal.metric) }
     let after: Option<f64> = .None
     let ok = false
     for _ in 0..verify.attempts {
         if ok { break }
         std.time.sleep(std.time.millis(verify.interval_ms.to_i64()))
-        after = read_voltage(host, options)?
-        if after is .Some(volts) {
-            let off = if volts > target { volts - target } else { target - volts }
-            ok = off <= target * verify.tolerance
+        after = read_value(host, goal.metric, options)?
+        if after is .Some(reading) {
+            let off = if reading > target { reading - target } else { target - reading }
+            ok = off <= allowed
         }
     }
-    CalibrationResult { before, after, voltage_cal: read_voltage_cal(host, options)?, ok }
+    CalibrationResult { before, after, cal: read_cal(host, goal.metric, options)?, ok }
 }
 
-/// Writes a saved VoltageCal back, only if the same device still answers at that address.
+/// Writes saved calibration values back, only if the same device still answers at that address.
 pub fn restore(entry: BackupEntry, options: ClientOptions) needs { Transport } fails { DeviceError } {
     let same = match read_device(entry.host, options)? {
         .Some(device) => device.mac == entry.mac,
         .None => false,
     }
     if !same { fail DeviceError { reason: "a different device answers at this address" } }
-    let _ = run_command(entry.host, "VoltageCal ${entry.voltage_cal}", options)?
-    let actual = read_voltage_cal(entry.host, options)?
-    if actual != entry.voltage_cal { fail DeviceError { reason: "VoltageCal is still $actual" } }
+    let metrics: Vec<Metric> = [.Voltage, .Current, .Power]
+    for metric in metrics {
+        if saved_cal(entry, metric) is .Some(value) {
+            let command = "${metric_name(metric)}Cal"
+            let _ = run_command(entry.host, "$command $value", options)?
+            let actual = read_cal(entry.host, metric, options)?
+            if actual != value { fail DeviceError { reason: "$command is still $actual" } }
+        }
+    }
 }

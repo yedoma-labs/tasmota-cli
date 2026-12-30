@@ -8,7 +8,8 @@ const isEntry = (value: unknown): value is BackupEntry => {
     typeof entry?.host === "string" &&
     typeof entry.name === "string" &&
     typeof entry.mac === "string" &&
-    Number.isInteger(entry.voltageCal)
+    Number.isInteger(entry.voltageCal) &&
+    [entry.currentCal, entry.powerCal].every((cal) => cal === undefined || Number.isInteger(cal))
   );
 };
 

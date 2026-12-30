@@ -1,0 +1,38 @@
+namespace tasmota_cli
+
+/// Where the commands print. The MCP server collects the lines instead, because its standard output
+/// carries protocol messages only.
+pub shareable service Output {
+    fn line(text: str);
+    /// The lines collected since the last call.
+    fn take() -> Vec<str>;
+}
+
+pub layer Output.Console: Output needs { std.sys.Stdio } {
+    fn line(text: str) {
+        // There is nowhere left to report that standard output is gone.
+        std.sys.Stdio.write_out("$text\n") ?? ()
+    }
+
+    fn take() -> Vec<str> {
+        []
+    }
+}
+
+pub layer Output.Buffer: Output {
+    let state: std.sync.Shared<std.sync.Mutex<Vec<str>>> = std.sync.Shared.new_mutex<Vec<str>>([])
+
+    fn line(text: str) {
+        std.sync.Shared.with_mutex(state, { mut lines => lines.push(text.clone()) })
+    }
+
+    fn take() -> Vec<str> {
+        std.sync.Shared.with_mutex(state, { mut lines =>
+            std.mem.take(mut lines)
+        })
+    }
+}
+
+priv fn print(line: str) needs { Output } {
+    Output.line(line)
+}

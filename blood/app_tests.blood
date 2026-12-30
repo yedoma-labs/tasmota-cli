@@ -72,12 +72,12 @@ test "calibrate sets the voltage and restore writes the old value back" {
     provide { Transport.Fake, std.sys.Clock.Fixed } {
         let options = ClientOptions {}
         let device = read_device("192.0.2.1", options)? ?? fail std.NotFound {}
-        let entry = create_backup(device, options)?
-        let result = calibrate("192.0.2.1", 230.0, options, VerifyOptions { interval_ms: QUICK })?
+        let entry = create_backup(device, [Goal { metric: .Voltage, value: 230.0 }], options)?
+        let result = calibrate("192.0.2.1", Goal { metric: .Voltage, value: 230.0 }, options, VerifyOptions { interval_ms: QUICK })?
         assert result.ok
-        assert result.voltage_cal == 1488
+        assert result.cal == 1488
         restore(entry, options)?
-        assert read_voltage_cal("192.0.2.1", options)? == 220
+        assert read_cal("192.0.2.1", .Voltage, options)? == 220
     }
 }
 
@@ -106,4 +106,15 @@ test "a backup keeps the field names of the TypeScript version" {
 test "voltages are written without a trailing zero" {
     assert volts_text(230.0) == "230"
     assert volts_text(234.5) == "234.5"
+}
+
+test "only addresses of the local network are accepted from agents" {
+    assert is_local_address("192.168.1.20")
+    assert is_local_address("10.0.0.5:8080")
+    assert is_local_address("172.31.255.1")
+    assert !is_local_address("172.32.0.1")
+    assert !is_local_address("8.8.8.8")
+    assert !is_local_address("plug.local")
+    assert !is_local_address("192.168.1.256")
+    assert !is_local_address("192.168.1.1.example.com")
 }

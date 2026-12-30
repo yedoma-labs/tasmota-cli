@@ -1,7 +1,7 @@
 {
   "name": "tasmota-cli",
   "version": "0.0.0-development",
-  "description": "Find Tasmota devices on the local network and calibrate their voltage readings",
+  "description": "Find Tasmota devices on the local network and calibrate their energy readings, from the terminal or via MCP",
   "keywords": [
     "tasmota",
     "smart-home",
@@ -16,7 +16,13 @@
     "esp32",
     "cli",
     "typescript",
-    "blood"
+    "blood",
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "ai-agents",
+    "power-monitoring",
+    "homebrew"
   ],
   "homepage": "https://github.com/yedoma-labs/tasmota-cli#readme",
   "repository": {
