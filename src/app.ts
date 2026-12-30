@@ -16,6 +16,7 @@ import { type Device, scan } from "./device.ts";
 import { serve } from "./mcp.ts";
 import { detectSubnet, hostsInSubnet } from "./network.ts";
 import { mapLimit } from "./pool.ts";
+import { VERSION } from "./version.ts";
 
 const DEVICE_CONCURRENCY = 20;
 
@@ -39,6 +40,7 @@ Options:
   --backup-dir <path> Where backups are stored (default: backups,
                       for mcp: ~/.tasmota-cli/backups)
   --timeout <ms>      Time limit per request (default: 15000)
+  --version           Show the version
   --help              Show this help
 
 Device web password: environment variables TASMOTA_PASSWORD and TASMOTA_USER.`;
@@ -70,6 +72,7 @@ const parse = (args: string[]) =>
       "backup-dir": { type: "string" },
       timeout: { type: "string", default: "15000" },
       help: { type: "boolean", default: false },
+      version: { type: "boolean", default: false },
     },
   });
 
@@ -229,6 +232,10 @@ export async function run(args: string[], context: Context): Promise<number> {
   try {
     const { values: options, positionals } = parse(args);
     const [command, file, ...rest] = positionals;
+    if (options.version) {
+      log(`tasmota-cli ${VERSION}`);
+      return 0;
+    }
     if (options.help || !command) {
       log(HELP);
       return options.help ? 0 : 2;

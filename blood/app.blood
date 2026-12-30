@@ -17,6 +17,8 @@ pub struct Args {
     current: Option<str>,
     @cli.Command(help: "calibrate: measured power in W, needs one --host")
     power: Option<str>,
+    @cli.Command(help: "Show the version")
+    version: bool,
     @cli.Command(help: "scan: print devices and readings as JSON")
     json: bool,
     @cli.Command(help: "Network to search (default: the network of this machine)")
@@ -294,6 +296,10 @@ priv fn run_restore(file: str, args: Args, options: ClientOptions) -> u64 needs 
 
 /// Runs the CLI. Exit code: 0 success, 1 at least one device failed, 2 wrong usage.
 pub fn run(args: Args, verify: VerifyOptions) -> u8 needs { Transport, std.tasks.Tasks, Output, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    if args.version {
+        print("tasmota-cli $VERSION")
+        return 0
+    }
     try {
         if args.command.is_empty() { fail UsageError { reason: "missing command, see --help" } }
         let command = args.command[0].clone()

@@ -9,6 +9,7 @@
 
 - Commits follow Conventional Commits. A push to `main` releases automatically: `fix`/`perf` patch, `feat` minor, breaking changes major.
 - Never commit backups, passwords, IP or MAC addresses of real devices.
+- `src/version.ts` and `blood/version.blood` stay at `0.0.0-development`; the builds write the real version with `scripts/set-version.sh`.
 - `calibrate` saves every backup before it changes the first device and never switches relays. The password only goes to hosts that ask for it and never appears in output.
 - The MCP tools run the CLI commands. Agents can only name private addresses, `calibrate` is a dry run unless told otherwise, and nothing else may write to standard output in `mcp` mode.
 

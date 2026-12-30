@@ -173,6 +173,7 @@ Then ask: _“Which plug uses the most power right now?”_ or _“My mains volt
 | `--dry-run`           | `calibrate`: show what would change                                                   |
 | `--json`              | `scan`: print JSON                                                                    |
 | `--backup-dir <path>` | Where backups are stored, default `backups` (`mcp`: `~/.tasmota-cli/backups`)         |
+| `--version`           | Show the version                                                                      |
 | `--timeout <ms>`      | Time limit per request, default 15000                                                 |
 
 The exit code is 0 for success, 1 if a device failed or is locked, and 2 for wrong usage.
@@ -209,7 +210,7 @@ TASMOTA_CLI_BIN=dist/tasmota-cli node --test test/blood.test.ts test/features.te
 
 Blood is in early pre-alpha without backward compatibility, so the compiler version is pinned in `blood/package.blood` and in the CI workflow. Change both together. A change in behaviour belongs in both versions and their tests.
 
-Commits follow [Conventional Commits](https://www.conventionalcommits.org). Every push to `main` that passes the checks is released automatically: `fix` and `perf` raise the patch version, `feat` the minor version and breaking changes the major version.
+Commits follow [Conventional Commits](https://www.conventionalcommits.org). Every push to `main` that passes the checks is released automatically: `fix` and `perf` raise the patch version, `feat` the minor version and breaking changes the major version. The next version is computed before building, so that the programs report it with `--version`.
 
 ## License
 
