@@ -1,17 +1,20 @@
 namespace tasmota_cli
 
 /// One line of a backup file; the field names are the ones the TypeScript version writes.
+/// Calibration values are numbers, or one per channel on two-channel devices.
 @derive(std.Json)
 pub struct BackupEntry {
     host: str
     name: str
     mac: str
     @std.Json(rename: "voltageCal")
-    voltage_cal: i64
+    voltage_cal: std.json.Value
     @std.Json(rename: "currentCal", omit_empty: true)
-    current_cal: Option<i64> = .None
+    current_cal: Option<std.json.Value> = .None
     @std.Json(rename: "powerCal", omit_empty: true)
-    power_cal: Option<i64> = .None
+    power_cal: Option<std.json.Value> = .None
+    @std.Json(rename: "frequencyCal", omit_empty: true)
+    frequency_cal: Option<std.json.Value> = .None
 }
 
 /// What can be calibrated.
@@ -20,9 +23,10 @@ pub enum Metric {
     Voltage
     Current
     Power
+    Frequency
 }
 
-/// A value to set: volt, milliampere or watt, as `VoltageSet`, `CurrentSet` and `PowerSet` take it.
+/// A value to set: volt, milliampere, watt or hertz, as `VoltageSet` and friends take it.
 @derive(Copy)
 pub struct Goal {
     metric: Metric
@@ -34,6 +38,7 @@ priv fn metric_name(metric: Metric) -> str {
         .Voltage => "Voltage",
         .Current => "Current",
         .Power => "Power",
+        .Frequency => "Frequency",
     }
 }
 
@@ -42,6 +47,7 @@ priv fn unit_of(metric: Metric) -> str {
         .Voltage => "V",
         .Current => "A",
         .Power => "W",
+        .Frequency => "Hz",
     }
 }
 
@@ -51,6 +57,7 @@ priv fn resolution_of(metric: Metric) -> f64 {
         .Voltage => 0.0,
         .Current => 0.005,
         .Power => 1.0,
+        .Frequency => 0.0,
     }
 }
 
@@ -67,23 +74,69 @@ pub struct VerifyOptions {
     tolerance: f64 = 0.03
 }
 
+// The mains frequency hardly varies, so three percent would accept anything.
+const FREQUENCY_TOLERANCE: f64 = 0.005
+
+/// One value to set on one channel of a device.
 @derive(Copy)
-pub struct CalibrationResult {
-    before: f64
-    after: Option<f64>
-    cal: i64
-    ok: bool
+pub struct Step {
+    goal: Goal
+    channel: u64
 }
 
-/// Reads `VoltageCal`, `CurrentCal` or `PowerCal`.
-pub fn read_cal(host: str, metric: Metric, options: ClientOptions) -> i64 needs { Transport } fails { DeviceError } {
+/// Which channels of a device the goals apply to.
+pub fn plan(device: Device, goals: Vec<Goal>, channel: Option<u64>) -> Vec<Step> fails { DeviceError } {
+    let channels = channels_of(device)
+    // Tasmota stores one calibration for all phases of such a device.
+    if channels > 2 { fail DeviceError { reason: "calibrating $channels channels is not supported" } }
+    if channel is .Some(wanted) {
+        if wanted > channels { fail DeviceError { reason: "has no channel $wanted" } }
+    }
+    let steps: Vec<Step> = []
+    for goal in goals {
+        if goal.metric == .Frequency {
+            steps.push(Step { goal, channel: 1 })
+        } else if channel is .Some(wanted) {
+            steps.push(Step { goal, channel: wanted })
+        } else if channels == 1 {
+            steps.push(Step { goal, channel: 1 })
+        } else if goal.metric != .Voltage {
+            fail DeviceError { reason: "has two channels, pass --channel 1 or 2" }
+        } else {
+            // With one measurement for both channels there is only one to calibrate.
+            let count: u64 = match device.voltage {
+                .Some(volts) => if numbers(volts).len() > 1 { 2 } else { 1 },
+                .None => 1,
+            }
+            for i in 0..count {
+                steps.push(Step { goal, channel: i + 1 })
+            }
+        }
+    }
+    steps
+}
+
+/// Reads `VoltageCal`, `CurrentCal`, `PowerCal` or `FrequencyCal`.
+pub fn read_cal(host: str, metric: Metric, options: ClientOptions) -> std.json.Value needs { Transport } fails { DeviceError } {
     let command = "${metric_name(metric)}Cal"
     let body = std.bytes.of_str(run_command(host, command, options)?)
     try {
-        std.json.Cursor.new(body).field(command)?.as_i64()?
+        let value = std.json.Cursor.new(body).field(command)?.decode<std.json.Value>()?
+        if numbers(value).is_empty() { fail DeviceError { reason: "cannot read $command" } }
+        value.clone()
     } catch {
+        DeviceError { reason, .. } => fail DeviceError { reason: reason.clone() },
         std.json.Bad => fail DeviceError { reason: "cannot read $command" },
     }
+}
+
+/// A calibration value as text: `220`, or `220/221` for two channels.
+pub fn cal_text(value: std.json.Value) -> str {
+    let parts: Vec<str> = []
+    for number in numbers(value) {
+        parts.push(volts_text(number))
+    }
+    std.text.join(parts, "/")
 }
 
 pub fn create_backup(device: Device, goals: Vec<Goal>, options: ClientOptions) -> BackupEntry needs { Transport } fails { DeviceError } {
@@ -98,49 +151,63 @@ pub fn create_backup(device: Device, goals: Vec<Goal>, options: ClientOptions) -
             .Voltage => {},
             .Current => entry.current_cal = .Some(read_cal(device.host, .Current, options)?),
             .Power => entry.power_cal = .Some(read_cal(device.host, .Power, options)?),
+            .Frequency => entry.frequency_cal = .Some(read_cal(device.host, .Frequency, options)?),
         }
     }
     entry
 }
 
 /// The calibration value an entry holds for a metric.
-pub fn saved_cal(entry: BackupEntry, metric: Metric) -> Option<i64> {
+pub fn saved_cal(entry: BackupEntry, metric: Metric) -> Option<std.json.Value> {
     match metric {
-        .Voltage => .Some(entry.voltage_cal),
-        .Current => entry.current_cal,
-        .Power => entry.power_cal,
+        .Voltage => .Some(entry.voltage_cal.clone()),
+        .Current => entry.current_cal.clone(),
+        .Power => entry.power_cal.clone(),
+        .Frequency => entry.frequency_cal.clone(),
     }
 }
 
+@derive(Copy)
+pub struct CalibrationResult {
+    before: f64
+    after: Option<f64>
+    cal: f64
+    ok: bool
+}
+
 /// Sets a reference value and waits until the device reports it.
-pub fn calibrate(host: str, goal: Goal, options: ClientOptions, verify: VerifyOptions) -> CalibrationResult needs { Transport, std.sys.Clock } fails { DeviceError } {
+pub fn calibrate(host: str, step: Step, options: ClientOptions, verify: VerifyOptions) -> CalibrationResult needs { Transport, std.sys.Clock } fails { DeviceError } {
+    let goal = step.goal
     let name = metric_name(goal.metric)
-    let before = read_value(host, goal.metric, options)? ?? 0.0
+    let before = value_at(read_value(host, goal.metric, options)?, step.channel) ?? 0.0
     if before == 0.0 {
         let what = match goal.metric {
             .Voltage => "voltage",
             .Current => "current",
             .Power => "power",
+            .Frequency => "frequency",
         }
         fail DeviceError { reason: "device measures no $what (0 ${unit_of(goal.metric)})" }
     }
-    let _ = run_command(host, "${name}Set ${volts_text(goal.value)}", options)?
+    let index = if step.channel > 1 { "${step.channel}" } else { "" }
+    let _ = run_command(host, "${name}Set$index ${volts_text(goal.value)}", options)?
 
     let target = expected(goal)
-    let share = target * verify.tolerance
+    let share = target * if goal.metric == .Frequency { FREQUENCY_TOLERANCE } else { verify.tolerance }
     let allowed = if share > resolution_of(goal.metric) { share } else { resolution_of(goal.metric) }
     let after: Option<f64> = .None
     let ok = false
     for _ in 0..verify.attempts {
         if ok { break }
         std.time.sleep(std.time.millis(verify.interval_ms.to_i64()))
-        after = read_value(host, goal.metric, options)?
+        after = value_at(read_value(host, goal.metric, options)?, step.channel)
         if after is .Some(reading) {
             let off = if reading > target { reading - target } else { target - reading }
             ok = off <= allowed
         }
     }
-    CalibrationResult { before, after, cal: read_cal(host, goal.metric, options)?, ok }
+    let cal = value_at(.Some(read_cal(host, goal.metric, options)?), step.channel) ?? 0.0
+    CalibrationResult { before, after, cal, ok }
 }
 
 /// Writes saved calibration values back, only if the same device still answers at that address.
@@ -150,13 +217,17 @@ pub fn restore(entry: BackupEntry, options: ClientOptions) needs { Transport } f
         .None => false,
     }
     if !same { fail DeviceError { reason: "a different device answers at this address" } }
-    let metrics: Vec<Metric> = [.Voltage, .Current, .Power]
+    let metrics: Vec<Metric> = [.Voltage, .Current, .Power, .Frequency]
     for metric in metrics {
         if saved_cal(entry, metric) is .Some(value) {
             let command = "${metric_name(metric)}Cal"
-            let _ = run_command(entry.host, "$command $value", options)?
-            let actual = read_cal(entry.host, metric, options)?
-            if actual != value { fail DeviceError { reason: "$command is still $actual" } }
+            let channels = numbers(value)
+            for i in 0..channels.len() {
+                let index = if channels.len() > 1 { "${i + 1}" } else { "" }
+                let _ = run_command(entry.host, "$command$index ${volts_text(channels[i])}", options)?
+            }
+            let actual = cal_text(read_cal(entry.host, metric, options)?)
+            if actual != cal_text(value) { fail DeviceError { reason: "$command is still $actual" } }
         }
     }
 }

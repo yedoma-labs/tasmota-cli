@@ -34,16 +34,30 @@ layer Transport.Fake: Transport {
             }
         })
     }
+
+    fn download(host: str, path: str, authorization: Option<str>, timeout_ms: u64) -> Download fails { HttpFailure } {
+        let _ = timeout_ms
+        let _ = path.len()
+        // "admin:secret"
+        if host == "192.0.2.2" && authorization != .Some("Basic YWRtaW46c2VjcmV0") {
+            return Download { status: 401, content_type: "text/html", body: [] }
+        }
+        Download { status: 200, content_type: "application/octet-stream", body: std.bytes.of_str("dump") }
+    }
 }
 
 const QUICK: u64 = 1
+
+priv fn saved(cal: i64) -> std.json.Value {
+    try { std.json.decode<std.json.Value>("$cal")? } catch { std.json.Bad => std.json.Value.Null }
+}
 
 test "scan keeps the order of the hosts and reports locked devices" {
     provide { Transport.Fake, std.tasks.Tasks.Deterministic } {
         let result = scan(["192.0.2.9", "192.0.2.2", "192.0.2.1"], ClientOptions {})
         assert result.devices.len() == 1
         assert result.devices[0].name == "Lamp"
-        assert result.devices[0].voltage == .Some(34.0)
+        assert value_at(result.devices[0].voltage, 1) == .Some(34.0)
         assert result.locked == ["192.0.2.2"]
     }
 }
@@ -73,17 +87,17 @@ test "calibrate sets the voltage and restore writes the old value back" {
         let options = ClientOptions {}
         let device = read_device("192.0.2.1", options)? ?? fail std.NotFound {}
         let entry = create_backup(device, [Goal { metric: .Voltage, value: 230.0 }], options)?
-        let result = calibrate("192.0.2.1", Goal { metric: .Voltage, value: 230.0 }, options, VerifyOptions { interval_ms: QUICK })?
+        let result = calibrate("192.0.2.1", Step { goal: Goal { metric: .Voltage, value: 230.0 }, channel: 1 }, options, VerifyOptions { interval_ms: QUICK })?
         assert result.ok
-        assert result.cal == 1488
+        assert result.cal == 1488.0
         restore(entry, options)?
-        assert read_cal("192.0.2.1", .Voltage, options)? == 220
+        assert cal_text(read_cal("192.0.2.1", .Voltage, options)?) == "220"
     }
 }
 
 test "restore refuses a different device" {
     provide { Transport.Fake } {
-        let entry = BackupEntry { host: "192.0.2.1", name: "Old", mac: "02:00:00:00:00:99", voltage_cal: 1500 }
+        let entry = BackupEntry { host: "192.0.2.1", name: "Old", mac: "02:00:00:00:00:99", voltage_cal: saved(1500) }
         let reason = try {
             restore(entry, ClientOptions {})?
             ""
@@ -96,10 +110,10 @@ test "restore refuses a different device" {
 
 test "a backup keeps the field names of the TypeScript version" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed } {
-        let entry = BackupEntry { host: "192.0.2.1", name: "Lamp", mac: "02:00:00:00:00:01", voltage_cal: 220 }
+        let entry = BackupEntry { host: "192.0.2.1", name: "Lamp", mac: "02:00:00:00:00:01", voltage_cal: saved(220) }
         let file = write_backup("backups", [entry])?
         assert std.sys.Fs.read_text(file)?.contains("\"voltageCal\": 220")
-        assert read_backup(file)?[0].voltage_cal == 220
+        assert cal_text(read_backup(file)?[0].voltage_cal) == "220"
     }
 }
 
@@ -117,4 +131,18 @@ test "only addresses of the local network are accepted from agents" {
     assert !is_local_address("plug.local")
     assert !is_local_address("192.168.1.256")
     assert !is_local_address("192.168.1.1.example.com")
+}
+
+test "the configuration asks for the password only when the device does" {
+    provide { Transport.Fake } {
+        assert download_file("192.0.2.1", "dl", ClientOptions {})?.len() == 4
+        assert download_file("192.0.2.2", "dl", ClientOptions { password: .Some("secret") })?.len() == 4
+        let locked = try {
+            let _ = download_file("192.0.2.2", "dl", ClientOptions {})?
+            false
+        } catch {
+            DeviceError { locked, .. } => locked,
+        }
+        assert locked
+    }
 }

@@ -8,21 +8,58 @@ pub struct Device {
     name: str
     mac: str
     version: str
-    /// Measured voltage; `.None` without (single-phase) energy metering.
+    hardware: str
+    /// Volt; `.None` without energy metering. Devices with several channels report a list.
     @std.Json(omit_empty: true)
-    voltage: Option<f64>
+    voltage: Option<std.json.Value>
     /// Ampere.
     @std.Json(omit_empty: true)
-    current: Option<f64> = .None
+    current: Option<std.json.Value> = .None
     /// Watt.
     @std.Json(omit_empty: true)
-    power: Option<f64> = .None
+    power: Option<std.json.Value> = .None
+    /// Hertz.
+    @std.Json(omit_empty: true)
+    frequency: Option<std.json.Value> = .None
     /// Energy of today in kWh.
     @std.Json(omit_empty: true)
-    today: Option<f64> = .None
+    today: Option<std.json.Value> = .None
     /// Energy since the last reset in kWh.
     @std.Json(omit_empty: true)
-    total: Option<f64> = .None
+    total: Option<std.json.Value> = .None
+}
+
+/// The numbers of a reading or calibration value: one, or one per channel. Empty for anything else.
+pub fn numbers(value: std.json.Value) -> Vec<f64> {
+    let text = std.json.encode(value)
+    try {
+        [std.json.decode<f64>(text)?]
+    } catch {
+        std.json.Bad => try { std.json.decode<Vec<f64>>(text)? } catch { std.json.Bad => [] },
+    }
+}
+
+pub fn value_at(reading: Option<std.json.Value>, channel: u64) -> Option<f64> {
+    if reading is .Some(value) {
+        let all = numbers(value)
+        if all.len() == 1 { return .Some(all[0]) }
+        if channel >= 1 && channel <= all.len() { return .Some(all[channel - 1]) }
+    }
+    .None
+}
+
+priv fn count_of(reading: Option<std.json.Value>) -> u64 {
+    if reading is .Some(value) { return numbers(value).len() }
+    1
+}
+
+pub fn channels_of(device: Device) -> u64 {
+    let most: u64 = 1
+    let counts: Vec<u64> = [count_of(device.voltage), count_of(device.current), count_of(device.power)]
+    for count in counts {
+        if count > most { most = count }
+    }
+    most
 }
 
 pub struct ScanResult {
@@ -42,15 +79,21 @@ priv fn string_field(body: [u8], section: str, key: str) -> str fails { std.json
     std.json.Cursor.new(body).field(section)?.field(key)?.as_str()?
 }
 
-priv fn energy_field(body: [u8], key: str) -> Option<f64> fails { std.json.Bad } {
-    .Some(std.json.Cursor.new(body).field("StatusSNS")?.field("ENERGY")?.field(key)?.as_f64()?)
+priv fn energy_field(body: [u8], key: str) -> std.json.Value fails { std.json.Bad } {
+    std.json.Cursor.new(body).field("StatusSNS")?.field("ENERGY")?.field(key)?.decode<std.json.Value>()?
 }
 
-priv fn energy_in(body: [u8], key: str) -> Option<f64> {
-    energy_field(body, key) ?? .None
+priv fn energy_in(body: [u8], key: str) -> Option<std.json.Value> {
+    try {
+        let value = energy_field(body, key)?
+        if numbers(value).is_empty() { return .None }
+        .Some(value.clone())
+    } catch {
+        std.json.Bad => return .None,
+    }
 }
 
-pub fn read_value(host: str, metric: Metric, options: ClientOptions) -> Option<f64> needs { Transport } fails { DeviceError } {
+pub fn read_value(host: str, metric: Metric, options: ClientOptions) -> Option<std.json.Value> needs { Transport } fails { DeviceError } {
     let body = std.bytes.of_str(run_command(host, "Status 10", options)?)
     energy_in(body, metric_name(metric))
 }
@@ -66,9 +109,11 @@ pub fn read_device(host: str, options: ClientOptions) -> Option<Device> needs { 
         name: if name.is_empty() { host.clone() } else { name }
         mac: text_at(body, "StatusNET", "Mac")
         version
+        hardware: text_at(body, "StatusFWR", "Hardware")
         voltage: energy_in(body, "Voltage")
         current: energy_in(body, "Current")
         power: energy_in(body, "Power")
+        frequency: energy_in(body, "Frequency")
         today: energy_in(body, "Today")
         total: energy_in(body, "Total")
     })

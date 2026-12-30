@@ -50,3 +50,24 @@ pub fn run_command(host: str, command: str, options: ClientOptions) -> str needs
     if has_warning(body) { fail DeviceError { reason: "web password missing or wrong", locked: true } }
     body
 }
+
+/// Downloads a file of the web interface, such as the configuration at `/dl`.
+pub fn download_file(host: str, path: str, options: ClientOptions) -> Vec<u8> needs { Transport } fails { DeviceError } {
+    try {
+        let file = Transport.download(host, path, .None, options.timeout_ms)?
+        // Credentials only go to hosts that ask for them.
+        if file.status == 401 && options.password is .Some(password) {
+            let login = "${options.user.clone() ?? "admin"}:$password"
+            let basic = "Basic ${std.enc.base64_str(std.bytes.of_str(login), .Standard)}"
+            file = Transport.download(host, path, .Some(basic), options.timeout_ms)?
+        }
+        if file.status == 401 { fail DeviceError { reason: "web password missing or wrong", locked: true } }
+        if file.status != 200 || !file.content_type.starts_with("application/octet-stream") {
+            fail DeviceError { reason: "the device did not offer the file" }
+        }
+        file.body.clone()
+    } catch {
+        DeviceError { reason, locked, timed_out } => fail DeviceError { reason: reason.clone(), locked, timed_out },
+        HttpFailure { timed_out, reason } => fail DeviceError { reason: reason.clone(), timed_out },
+    }
+}

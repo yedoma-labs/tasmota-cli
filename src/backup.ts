@@ -2,14 +2,19 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { BackupEntry } from "./calibration.ts";
 
+const isCal = (cal: unknown): boolean =>
+  Number.isInteger(cal) || (Array.isArray(cal) && cal.length === 2 && cal.every(Number.isInteger));
+
 const isEntry = (value: unknown): value is BackupEntry => {
   const entry = value as Partial<BackupEntry> | null;
   return (
     typeof entry?.host === "string" &&
     typeof entry.name === "string" &&
     typeof entry.mac === "string" &&
-    Number.isInteger(entry.voltageCal) &&
-    [entry.currentCal, entry.powerCal].every((cal) => cal === undefined || Number.isInteger(cal))
+    isCal(entry.voltageCal) &&
+    [entry.currentCal, entry.powerCal, entry.frequencyCal].every(
+      (cal) => cal === undefined || isCal(cal),
+    )
   );
 };
 

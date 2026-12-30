@@ -1,0 +1,106 @@
+// Firmware information, configuration backups and upgrades.
+namespace tasmota_cli
+
+// How long an upgrade may take: the device downloads the firmware and restarts, maybe twice.
+const UPGRADE_ATTEMPTS: u64 = 100
+const UPGRADE_INTERVAL_MS: u64 = 3000
+
+@derive(std.Json)
+pub struct Firmware {
+    host: str
+    name: str
+    mac: str
+    version: str
+    hardware: str
+    /// Where `Upgrade` downloads from.
+    @std.Json(rename: "otaUrl")
+    ota_url: str
+}
+
+pub struct SavedConfig {
+    file: str
+    bytes: u64
+}
+
+pub fn read_firmware(device: Device, options: ClientOptions) -> Firmware needs { Transport } fails { DeviceError } {
+    let body = std.bytes.of_str(run_command(device.host, "OtaUrl", options)?)
+    Firmware {
+        host: device.host.clone()
+        name: device.name.clone()
+        mac: device.mac.clone()
+        version: device.version.clone()
+        hardware: device.hardware.clone()
+        ota_url: ota_url_in(body)
+    }
+}
+
+priv fn ota_url_in(body: [u8]) -> str {
+    try {
+        std.json.Cursor.new(body).field("OtaUrl")?.as_str()?
+    } catch {
+        // Shown as unknown; a missing address does not stop anything.
+        std.json.Bad => return "unknown",
+    }
+}
+
+priv fn safe_name(text: str) -> str {
+    let safe = std.bytes.Bytes.new()
+    for byte in std.bytes.of_str(text) {
+        let keep = (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') || (byte >= '0' && byte <= '9') || byte == '.' || byte == '-'
+        safe.push_byte(if keep { byte } else { '_' })
+    }
+    safe.into_str_lossy()
+}
+
+/// Saves the configuration dump of a device, which holds its Wi-Fi and MQTT passwords.
+/// `dir` must already exist and be closed to others.
+pub fn backup_config(device: Device, dir: str, options: ClientOptions) -> SavedConfig needs { Transport, std.sys.Fs } fails { DeviceError } {
+    let data = download_file(device.host, "dl", options)?
+    let file = std.path.join(dir, "${safe_name("${device.name}_${device.host}")}.dmp")
+    let size = data.len()
+    try {
+        if std.sys.Fs.exists(file)? { fail DeviceError { reason: "$file already exists" } }
+        std.sys.Fs.write(file, data)?
+    } catch {
+        DeviceError { reason, .. } => fail DeviceError { reason: reason.clone() },
+        std.sys.IoError { .. } => fail DeviceError { reason: "cannot write $file" },
+    }
+    SavedConfig { file, bytes: size }
+}
+
+priv fn uptime(host: str, options: ClientOptions) -> u64 needs { Transport } fails { DeviceError } {
+    let body = std.bytes.of_str(run_command(host, "Status 11", options)?)
+    try {
+        std.json.Cursor.new(body).field("StatusSTS")?.field("UptimeSec")?.as_u64()?
+    } catch {
+        std.json.Bad => fail DeviceError { reason: "cannot read the uptime" },
+    }
+}
+
+/// The version of a device that has restarted and runs its full firmware again.
+priv fn restarted_version(host: str, before: u64, waited_ms: u64, options: ClientOptions) -> Option<str> needs { Transport } {
+    try {
+        let now = uptime(host, options)?
+        if now >= before && now >= waited_ms / 1000 { return .None }
+        let device = read_device(host, options)? ?? fail DeviceError { reason: "no Tasmota device" }
+        // Small devices restart twice and run a minimal firmware in between.
+        if device.version.contains("minimal") { return .None }
+        .Some(device.version.clone())
+    } catch {
+        // Not reachable while it restarts.
+        DeviceError { .. } => return .None,
+    }
+}
+
+/// Installs the firmware at the device's OtaUrl and returns the version it then runs.
+pub fn upgrade(host: str, options: ClientOptions, verify: VerifyOptions) -> str needs { Transport, std.sys.Clock } fails { DeviceError } {
+    let before = uptime(host, options)?
+    let _ = run_command(host, "Upgrade 1", options)?
+    for attempt in 1..verify.attempts + 1 {
+        std.time.sleep(std.time.millis(verify.interval_ms.to_i64()))
+        if restarted_version(host, before, attempt * verify.interval_ms, options) is .Some(version) {
+            return version.clone()
+        }
+    }
+    fail DeviceError { reason: "has not restarted with the new firmware, check the device" }
+}

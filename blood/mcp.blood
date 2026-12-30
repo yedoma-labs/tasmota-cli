@@ -22,6 +22,15 @@ struct CalibrateArguments {
     voltage: Option<f64> = .None
     current_ma: Option<f64> = .None
     power_w: Option<f64> = .None
+    frequency_hz: Option<f64> = .None
+    channel: Option<u64> = .None
+    dry_run: Option<bool> = .None
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct UpgradeArguments {
+    hosts: Option<Vec<str>> = .None
     dry_run: Option<bool> = .None
 }
 
@@ -96,6 +105,9 @@ priv fn defaults(command: str, base: Args, dir: str) -> Args {
         voltage: .None
         current: .None
         power: .None
+        frequency: .None
+        channel: .None
+        all: false
         json: false
         subnet: .None
         host: []
@@ -131,6 +143,23 @@ priv fn calibrate_args(call: CalibrateArguments, base: Args, dir: str) -> Args f
     args.voltage = number_text(call.voltage)
     args.current = number_text(call.current_ma)
     args.power = number_text(call.power_w)
+    args.frequency = number_text(call.frequency_hz)
+    if call.channel is .Some(channel) { args.channel = .Some("$channel") }
+    args.dry_run = call.dry_run ?? true
+    args
+}
+
+priv fn selected_args(command: str, call: ScanArguments, base: Args, dir: str) -> Args fails { Refused } {
+    let args = scan_args(call, base, dir)?
+    args.command = [command.clone()]
+    args.json = command == "firmware"
+    args
+}
+
+priv fn upgrade_args(call: UpgradeArguments, base: Args, dir: str) -> Args fails { Refused } {
+    if call.hosts.is_none() { fail Refused { reason: "hosts is required" } }
+    let args = defaults("upgrade", base, dir)
+    args.host = addresses("hosts", call.hosts)?
     args.dry_run = call.dry_run ?? true
     args
 }
@@ -192,6 +221,12 @@ priv fn call_tool(call: mcp.Tool.Call, base: Args, dir: str) -> mcp.Tool.Result 
         }
         let args = if call.name == "scan" {
             scan_args(call.decode<ScanArguments>()?, base, dir)?
+        } else if call.name == "firmware" {
+            selected_args("firmware", call.decode<ScanArguments>()?, base, dir)?
+        } else if call.name == "backup_config" {
+            selected_args("backup-config", call.decode<ScanArguments>()?, base, dir)?
+        } else if call.name == "upgrade" {
+            upgrade_args(call.decode<UpgradeArguments>()?, base, dir)?
         } else if call.name == "calibrate" {
             calibrate_args(call.decode<CalibrateArguments>()?, base, dir)?
         } else {
@@ -199,7 +234,7 @@ priv fn call_tool(call: mcp.Tool.Call, base: Args, dir: str) -> mcp.Tool.Result 
         }
         let (text, code) = captured(args)
         // A scan with unreachable hosts still has a result.
-        if call.name == "scan" && code < 2 { return structured(text, text) }
+        if (call.name == "scan" || call.name == "firmware") && code < 2 { return structured(text, text) }
         let result = mcp.Tool.Result.text(text.clone())
         if code != 0 { result = mcp.Tool.Result.error(text) }
         result
@@ -227,8 +262,9 @@ priv fn tool(name: str, description: str, move schema: mcp.Schema, read_only: bo
 
 priv fn catalog() -> mcp.Catalog fails { mcp.Error } {
     let selection = "\"hosts\":$HOSTS_SCHEMA,\"exclude\":$EXCLUDE_SCHEMA,\"subnet\":$SUBNET_SCHEMA"
-    let measured = r#""voltage":{"type":"number","minimum":100,"maximum":260,"description":"Volt, default 230 if neither current_ma nor power_w is given"},"current_ma":{"type":"number","minimum":10,"maximum":20000,"description":"Milliampere"},"power_w":{"type":"number","minimum":1,"maximum":4000,"description":"Watt"},"dry_run":{"type":"boolean","description":"Default true"}"#
+    let measured = r#""voltage":{"type":"number","minimum":100,"maximum":260,"description":"Volt, default 230 if neither current_ma nor power_w is given"},"current_ma":{"type":"number","minimum":10,"maximum":20000,"description":"Milliampere"},"power_w":{"type":"number","minimum":1,"maximum":4000,"description":"Watt"},"frequency_hz":{"type":"number","minimum":45,"maximum":65,"description":"Hertz"},"channel":{"type":"integer","minimum":1,"maximum":2,"description":"Channel of a two-channel device, needed for current and power there"},"dry_run":{"type":"boolean","description":"Default true"}"#
     let restore_properties = "\"file\":{\"type\":\"string\",\"description\":\"A file name from list_backups\"},\"hosts\":$HOSTS_SCHEMA,\"exclude\":$EXCLUDE_SCHEMA"
+    let upgrade_properties = r#""hosts":{"type":"array","items":{"type":"string"},"minItems":1,"description":"Private IPv4 addresses of the devices to upgrade"},"dry_run":{"type":"boolean","description":"Default true"}"#
     mcp.Catalog.new(
         tools: [
             tool(
@@ -255,6 +291,28 @@ priv fn catalog() -> mcp.Catalog fails { mcp.Error } {
                 object_schema(restore_properties, "\"file\"")?,
                 false,
             ),
+            tool(
+                "firmware",
+                "Read firmware version, hardware and update address of Tasmota devices. Changes nothing.",
+                object_schema(selection, "")?,
+                true,
+            ),
+            mcp.Tool.with_annotations(
+                mcp.Tool.new(
+                    "backup_config",
+                    "Save the configuration of Tasmota devices to files on this machine. The files hold Wi-Fi and MQTT passwords; their content is not returned.",
+                    object_schema(selection, "")?,
+                ),
+                mcp.Tool.Annotations { destructive_hint: .Some(false), open_world_hint: .Some(false) },
+            ),
+            mcp.Tool.with_annotations(
+                mcp.Tool.new(
+                    "upgrade",
+                    "Install the firmware at each device's update address, which restarts it. By default a dry run; set dry_run to false only when the user wants these devices upgraded. The configuration is saved first.",
+                    object_schema(upgrade_properties, "\"hosts\"")?,
+                ),
+                mcp.Tool.Annotations { destructive_hint: .Some(true), open_world_hint: .Some(true) },
+            ),
         ],
     )?
 }
@@ -273,7 +331,8 @@ pub fn serve(base: Args) -> u8 needs { Transport, std.tasks.Tasks, std.sys.Stdio
         while runner.next(mut session)? is .Some(event) {
             match move event {
                 .CallTool(call) => {
-                    let known = call.name == "scan" || call.name == "calibrate" || call.name == "list_backups" || call.name == "restore"
+                    let names: Vec<str> = ["scan", "calibrate", "list_backups", "restore", "firmware", "backup_config", "upgrade"]
+                    let known = names.contains(call.name)
                     if known {
                         let result = call_tool(call, base, dir)
                         let _ = session.reply_tool(call.id, move result)
