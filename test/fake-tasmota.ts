@@ -8,6 +8,9 @@ export interface FakeOptions {
   /** Voltage at the current calibration; null for a device without metering. */
   voltage?: number | null;
   voltageCal?: number;
+  /** Ampere and watt at the current calibration; without them the device reports neither. */
+  current?: number;
+  power?: number;
   password?: string;
   /** Accepts VoltageSet without applying it. */
   stuck?: boolean;
@@ -20,15 +23,30 @@ export interface FakeOptions {
 /** Local HTTP server that behaves like the Tasmota command API. */
 export async function fakeTasmota(t: TestContext, options: FakeOptions = {}) {
   const { name = "Lamp", mac = "02:00:00:00:00:01", voltage = 34, password } = options;
-  const state = { voltageCal: options.voltageCal ?? 220 };
-  const factor = (voltage ?? 0) / state.voltageCal;
+  const state = { voltageCal: options.voltageCal ?? 220, currentCal: 3000, powerCal: 12000 };
+  // Each reading is proportional to its calibration value, as on a real device.
+  const meters = [
+    { name: "Voltage", key: "voltageCal", factor: (voltage ?? 0) / state.voltageCal },
+    { name: "Current", key: "currentCal", factor: (options.current ?? 0) / state.currentCal },
+    { name: "Power", key: "powerCal", factor: (options.power ?? 0) / state.powerCal },
+  ] as const;
   const commands: string[] = [];
   const urls: string[] = [];
 
+  const energyNow = () => {
+    if (voltage === null) return {};
+    const readings: Record<string, number> = {};
+    for (const { name, key, factor } of meters) {
+      if (name === "Voltage") readings[name] = Math.round(state[key] * factor);
+      else if (factor > 0) readings[name] = Math.round(state[key] * factor * 1000) / 1000;
+    }
+    if (options.power !== undefined) Object.assign(readings, { Today: 0.25, Total: 12.5 });
+    return { ENERGY: readings };
+  };
+
   const answer = (command: string): unknown => {
     const [verb, value] = command.split(" ");
-    const energy =
-      voltage === null ? {} : { ENERGY: { Voltage: Math.round(state.voltageCal * factor) } };
+    const energy = energyNow();
     if (command === "Status 0") {
       return {
         Status: { DeviceName: name },
@@ -38,13 +56,18 @@ export async function fakeTasmota(t: TestContext, options: FakeOptions = {}) {
       };
     }
     if (command === "Status 10") return { StatusSNS: energy };
-    if (verb === "VoltageSet") {
-      if (!options.stuck) state.voltageCal = Math.round(Number(value) / factor);
-      return { VoltageSetCal: state.voltageCal };
-    }
-    if (verb === "VoltageCal") {
-      if (value && !options.stuck) state.voltageCal = Number(value);
-      return { VoltageCal: state.voltageCal };
+    for (const meter of meters) {
+      // CurrentSet takes milliampere while the device reports ampere.
+      const divisor = meter.name === "Current" ? 1000 : 1;
+      if (verb === `${meter.name}Set`) {
+        const wanted = Number(value) / divisor;
+        if (!options.stuck) state[meter.key] = Math.round(wanted / meter.factor);
+        return { [`${meter.name}SetCal`]: state[meter.key] };
+      }
+      if (verb === `${meter.name}Cal`) {
+        if (value && !options.stuck) state[meter.key] = Number(value);
+        return { [`${meter.name}Cal`]: state[meter.key] };
+      }
     }
     return { Command: "Unknown" };
   };

@@ -1,0 +1,298 @@
+// Model Context Protocol server on stdio. The tools run the CLI commands, so both behave the same.
+namespace tasmota_cli
+
+/// Version of the tool interface, not of the program.
+const TOOLS_VERSION: str = "1.0.0"
+
+const HOSTS_SCHEMA: str = r#"{"type":"array","items":{"type":"string"},"minItems":1,"description":"Private IPv4 addresses of the devices; without it the network is searched"}"#
+const EXCLUDE_SCHEMA: str = r#"{"type":"array","items":{"type":"string"},"minItems":1,"description":"Addresses to skip"}"#
+const SUBNET_SCHEMA: str = r#"{"type":"string","description":"Private network such as 192.168.1.0/24; default: the network of this machine"}"#
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct ScanArguments {
+    hosts: Option<Vec<str>> = .None
+    exclude: Option<Vec<str>> = .None
+    subnet: Option<str> = .None
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct CalibrateArguments {
+    hosts: Option<Vec<str>> = .None
+    exclude: Option<Vec<str>> = .None
+    subnet: Option<str> = .None
+    voltage: Option<f64> = .None
+    current_ma: Option<f64> = .None
+    power_w: Option<f64> = .None
+    dry_run: Option<bool> = .None
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct RestoreArguments {
+    file: str
+    hosts: Option<Vec<str>> = .None
+    exclude: Option<Vec<str>> = .None
+}
+
+@derive(std.Json, Copy)
+@std.Json(deny_unknown_fields)
+struct NoArguments {}
+
+@derive(std.Json)
+struct BackupList {
+    files: Vec<str>
+}
+
+/// An argument an agent must not or cannot use.
+struct Refused {
+    reason: str
+}
+
+/// Agents may be steered by text they have read, and the device password goes to whoever asks for it.
+/// So they can only name addresses of the local network.
+pub fn is_local_address(value: str) -> bool {
+    let parts = value.split(":")
+    if parts.len() > 2 { return false }
+    if parts.len() == 2 {
+        let port = std.num.parse_u64(parts[1]) ?? 65536
+        if port > 65535 { return false }
+    }
+    let octets = parts[0].split(".")
+    if octets.len() != 4 { return false }
+    let values: Vec<u64> = []
+    for octet in octets {
+        let number = std.num.parse_u64(octet) ?? 256
+        if octet.len() > 3 || number > 255 { return false }
+        values.push(number)
+    }
+    let a = values[0]
+    let b = values[1]
+    a == 10 || a == 127 || (a == 192 && b == 168) || (a == 172 && b >= 16 && b <= 31) || (a == 169 && b == 254)
+}
+
+priv fn addresses(key: str, list: Option<Vec<str>>) -> Vec<str> fails { Refused } {
+    match list {
+        .None => [],
+        .Some(hosts) => {
+            if hosts.is_empty() { fail Refused { reason: "$key must be a non-empty list of addresses" } }
+            for host in hosts {
+                if !is_local_address(host) { fail Refused { reason: "$key: $host is not a private IPv4 address" } }
+            }
+            hosts.clone()
+        },
+    }
+}
+
+priv fn network(subnet: Option<str>) -> Option<str> fails { Refused } {
+    if subnet is .Some(cidr) {
+        if !is_local_address(cidr.split("/")[0]) { fail Refused { reason: "subnet must be a private network" } }
+        return .Some(cidr.clone())
+    }
+    .None
+}
+
+priv fn defaults(command: str, base: Args, dir: str) -> Args {
+    Args {
+        command: [command.clone()]
+        voltage: .None
+        current: .None
+        power: .None
+        json: false
+        subnet: .None
+        host: []
+        exclude: []
+        dry_run: false
+        backup_dir: .Some(dir.clone())
+        timeout: base.timeout.clone()
+    }
+}
+
+priv fn scan_args(call: ScanArguments, base: Args, dir: str) -> Args fails { Refused } {
+    let args = defaults("scan", base, dir)
+    args.json = true
+    args.host = addresses("hosts", call.hosts)?
+    args.exclude = addresses("exclude", call.exclude)?
+    args.subnet = network(call.subnet)?
+    args
+}
+
+priv fn number_text(value: Option<f64>) -> Option<str> {
+    match value {
+        .Some(number) => .Some("$number"),
+        .None => .None,
+    }
+}
+
+priv fn calibrate_args(call: CalibrateArguments, base: Args, dir: str) -> Args fails { Refused } {
+    let args = defaults("calibrate", base, dir)
+    args.host = addresses("hosts", call.hosts)?
+    args.exclude = addresses("exclude", call.exclude)?
+    args.subnet = network(call.subnet)?
+    args.voltage = number_text(call.voltage)
+    args.current = number_text(call.current_ma)
+    args.power = number_text(call.power_w)
+    args.dry_run = call.dry_run ?? true
+    args
+}
+
+priv fn list_backups(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let files: Vec<str> = []
+    try {
+        for entry in std.sys.Fs.list(dir)? {
+            if entry.name.starts_with("voltage-") && entry.name.ends_with(".json") { files.push(entry.name.clone()) }
+        }
+    } catch {
+        // No backup was written yet.
+        std.sys.IoError { .. } => return [],
+    }
+    files.sort()
+    files
+}
+
+priv fn restore_args(call: RestoreArguments, base: Args, dir: str) -> Args needs { std.sys.Fs } fails { Refused } {
+    if !list_backups(dir).contains(call.file) {
+        fail Refused { reason: "file must be a name returned by list_backups" }
+    }
+    let args = defaults("restore", base, dir)
+    args.command.push(std.path.join(dir, call.file))
+    args.host = addresses("hosts", call.hosts)?
+    args.exclude = addresses("exclude", call.exclude)?
+    args
+}
+
+priv fn structured(text: str, json: str) -> mcp.Tool.Result {
+    let result = mcp.Tool.Result.text(text.clone())
+    try {
+        result.structured = .Some(mcp.JsonObject.parse(json)?)
+    } catch {
+        // The text alone still holds everything.
+        mcp.Error { .. } => return mcp.Tool.Result.text(text.clone()),
+    }
+    result
+}
+
+/// Runs a command and returns what it printed and its exit code.
+priv fn captured(args: Args) -> (str, u8) needs { Transport, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    let text = ""
+    let code: u8 = 0
+    provide { Output.Buffer } {
+        code = run(args, VerifyOptions {})
+        text = std.text.join(Output.take(), "\n")
+    }
+    (text, code)
+}
+
+priv fn call_tool(call: mcp.Tool.Call, base: Args, dir: str) -> mcp.Tool.Result needs { Transport, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    try {
+        if call.name == "list_backups" {
+            let _ = call.decode<NoArguments>()?
+            let files = list_backups(dir)
+            let text = if files.is_empty() { "no backups" } else { std.text.join(files, "\n") }
+            return structured(text, std.json.encode(BackupList { files }))
+        }
+        let args = if call.name == "scan" {
+            scan_args(call.decode<ScanArguments>()?, base, dir)?
+        } else if call.name == "calibrate" {
+            calibrate_args(call.decode<CalibrateArguments>()?, base, dir)?
+        } else {
+            restore_args(call.decode<RestoreArguments>()?, base, dir)?
+        }
+        let (text, code) = captured(args)
+        // A scan with unreachable hosts still has a result.
+        if call.name == "scan" && code < 2 { return structured(text, text) }
+        let result = mcp.Tool.Result.text(text.clone())
+        if code != 0 { result = mcp.Tool.Result.error(text) }
+        result
+    } catch {
+        Refused { reason } => mcp.Tool.Result.error(reason.clone()),
+        std.json.Bad => mcp.Tool.Result.error("invalid arguments"),
+    }
+}
+
+priv fn object_schema(properties: str, required: str) -> mcp.Schema fails { mcp.Error } {
+    mcp.Schema.parse("{\"type\":\"object\",\"properties\":{$properties},\"required\":[$required],\"additionalProperties\":false}")?
+}
+
+priv fn hints(read_only: bool) -> mcp.Tool.Annotations {
+    mcp.Tool.Annotations {
+        read_only_hint: if read_only { .Some(true) } else { .None }
+        destructive_hint: if read_only { .None } else { .Some(true) }
+        open_world_hint: .Some(false)
+    }
+}
+
+priv fn tool(name: str, description: str, move schema: mcp.Schema, read_only: bool) -> mcp.Tool {
+    mcp.Tool.with_annotations(mcp.Tool.new(name.clone(), description.clone(), move schema), hints(read_only))
+}
+
+priv fn catalog() -> mcp.Catalog fails { mcp.Error } {
+    let selection = "\"hosts\":$HOSTS_SCHEMA,\"exclude\":$EXCLUDE_SCHEMA,\"subnet\":$SUBNET_SCHEMA"
+    let measured = r#""voltage":{"type":"number","minimum":100,"maximum":260,"description":"Volt, default 230 if neither current_ma nor power_w is given"},"current_ma":{"type":"number","minimum":10,"maximum":20000,"description":"Milliampere"},"power_w":{"type":"number","minimum":1,"maximum":4000,"description":"Watt"},"dry_run":{"type":"boolean","description":"Default true"}"#
+    let restore_properties = "\"file\":{\"type\":\"string\",\"description\":\"A file name from list_backups\"},\"hosts\":$HOSTS_SCHEMA,\"exclude\":$EXCLUDE_SCHEMA"
+    mcp.Catalog.new(
+        tools: [
+            tool(
+                "scan",
+                "Find Tasmota devices on the local network and read voltage (V), current (A), power (W) and energy (kWh). Changes nothing.",
+                object_schema(selection, "")?,
+                true,
+            ),
+            tool(
+                "calibrate",
+                "Calibrate the energy readings of Tasmota devices. By default a dry run; set dry_run to false only when the user wants the devices changed. A backup is written first. Current and power need exactly one host and a value measured with a reference meter.",
+                object_schema("$selection,$measured", "")?,
+                false,
+            ),
+            tool(
+                "list_backups",
+                "List the backup files that restore accepts, oldest first.",
+                object_schema("", "")?,
+                true,
+            ),
+            tool(
+                "restore",
+                "Write the calibration values of a backup back to the devices.",
+                object_schema(restore_properties, "\"file\"")?,
+                false,
+            ),
+        ],
+    )?
+}
+
+priv fn default_backup_dir() -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? std.sys.Env.var("USERPROFILE") ?? "."
+    std.path.join(std.path.join(home, ".tasmota-cli"), "backups")
+}
+
+/// Serves requests until the input ends, one at a time so that two calibrations never overlap.
+pub fn serve(base: Args) -> u8 needs { Transport, std.tasks.Tasks, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    let dir = base.backup_dir.clone() ?? default_backup_dir()
+    try {
+        let session = mcp.Session.new(mcp.Session.Config.new("tasmota-cli", TOOLS_VERSION.clone()), catalog()?)?
+        let runner = mcp.stdio.Runner.new()
+        while runner.next(mut session)? is .Some(event) {
+            match move event {
+                .CallTool(call) => {
+                    let known = call.name == "scan" || call.name == "calibrate" || call.name == "list_backups" || call.name == "restore"
+                    if known {
+                        let result = call_tool(call, base, dir)
+                        let _ = session.reply_tool(call.id, move result)
+                    }
+                },
+                _ => {},
+            }
+        }
+        0
+    } catch {
+        mcp.Error { message, .. } => {
+            std.sys.Stdio.eprintln("tasmota-cli mcp: $message")
+            1
+        },
+        mcp.stdio.Error { message, .. } => {
+            std.sys.Stdio.eprintln("tasmota-cli mcp: $message")
+            1
+        },
+    }
+}

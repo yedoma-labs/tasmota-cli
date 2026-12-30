@@ -5,11 +5,15 @@ import {
   calibrate,
   createBackup,
   DEFAULT_VERIFY,
+  expected,
+  type Goal,
+  METRICS,
   restore,
   type VerifyOptions,
 } from "./calibration.ts";
 import { type ClientOptions, TasmotaClient } from "./client.ts";
 import { type Device, scan } from "./device.ts";
+import { serve } from "./mcp.ts";
 import { detectSubnet, hostsInSubnet } from "./network.ts";
 import { mapLimit } from "./pool.ts";
 
@@ -20,15 +24,20 @@ export const HELP = `tasmota-cli <command> [options]
 Commands:
   scan                Find and list Tasmota devices (read-only)
   calibrate           Calibrate all devices with energy metering using VoltageSet
-  restore <file>      Write VoltageCal back from a backup
+  restore <file>      Write the calibration back from a backup
+  mcp                 Serve these commands to AI agents (Model Context Protocol on stdio)
 
 Options:
   --voltage <V>       Target voltage for calibrate, 100 to 260 (default: 230)
+  --current <mA>      calibrate: measured current, 10 to 20000, needs one --host
+  --power <W>         calibrate: measured power, 1 to 4000, needs one --host
+  --json              scan: print devices and readings as JSON
   --subnet <CIDR>     Network to search (default: the network of this machine)
   --host <address>    Only this device, can be repeated
   --exclude <address> Skip this device, can be repeated
   --dry-run           calibrate: show what would change without changing it
-  --backup-dir <path> Where backups are stored (default: backups)
+  --backup-dir <path> Where backups are stored (default: backups,
+                      for mcp: ~/.tasmota-cli/backups)
   --timeout <ms>      Time limit per request (default: 15000)
   --help              Show this help
 
@@ -38,6 +47,9 @@ export interface Context {
   log: (line: string) => void;
   env: NodeJS.ProcessEnv;
   verify?: VerifyOptions;
+  /** Streams of the MCP server; standard input and output by default. */
+  input?: NodeJS.ReadableStream;
+  output?: NodeJS.WritableStream;
 }
 
 const message = (error: unknown): string => (error instanceof Error ? error.message : `${error}`);
@@ -47,12 +59,15 @@ const parse = (args: string[]) =>
     args,
     allowPositionals: true,
     options: {
-      voltage: { type: "string", default: "230" },
+      voltage: { type: "string" },
+      current: { type: "string" },
+      power: { type: "string" },
+      json: { type: "boolean", default: false },
       subnet: { type: "string" },
       host: { type: "string", multiple: true },
       exclude: { type: "string", multiple: true, default: [] },
       "dry-run": { type: "boolean", default: false },
-      "backup-dir": { type: "string", default: "backups" },
+      "backup-dir": { type: "string" },
       timeout: { type: "string", default: "15000" },
       help: { type: "boolean", default: false },
     },
@@ -88,14 +103,35 @@ async function findDevices(options: Options, client: ClientOptions, log: Context
   return { devices, problems: locked.length + timedOut.length + missing.length };
 }
 
-const describe = (device: Device): string =>
-  `${device.host}  ${device.name}  ${device.version}  ${
-    device.voltage === undefined ? "no energy metering" : `${device.voltage} V`
-  }`;
+const describe = (device: Device): string => {
+  const readings = [
+    `${device.voltage} V`,
+    ...(device.current === undefined ? [] : [`${device.current} A`]),
+    ...(device.power === undefined ? [] : [`${device.power} W`]),
+  ];
+  const metering = device.voltage === undefined ? "no energy metering" : readings.join("  ");
+  return `${device.host}  ${device.name}  ${device.version}  ${metering}`;
+};
+
+/** What `calibrate` should set. Without --current and --power it is the voltage alone. */
+function goalsOf(options: Options): Goal[] {
+  const load = options.current !== undefined || options.power !== undefined;
+  if (load && options.host?.length !== 1) {
+    throw new Error("--current and --power need exactly one --host: the load differs per device");
+  }
+  const goals: Goal[] = [];
+  const add = (metric: Goal["metric"], raw: string | undefined, min: number, max: number) => {
+    if (raw !== undefined) goals.push({ metric, value: numberOption(metric, raw, min, max) });
+  };
+  add("voltage", options.voltage ?? (load ? undefined : "230"), 100, 260);
+  add("current", options.current, 10, 20_000);
+  add("power", options.power, 1, 4000);
+  return goals;
+}
 
 async function runCalibrate(
   devices: Device[],
-  target: number,
+  goals: Goal[],
   options: Options,
   client: ClientOptions,
   context: Context,
@@ -106,7 +142,13 @@ async function runCalibrate(
     if (device.voltage === undefined) log(`- ${device.name}: skipped, no energy metering`);
   }
   if (options["dry-run"]) {
-    for (const device of metering) log(`~ ${device.name}: ${device.voltage} V -> ${target} V`);
+    for (const device of metering) {
+      for (const goal of goals) {
+        const { unit } = METRICS[goal.metric];
+        const now = device[goal.metric] ?? "?";
+        log(`~ ${device.name}: ${now} ${unit} -> ${expected(goal)} ${unit}`);
+      }
+    }
     log(`Dry run: ${metering.length} device(s) would be calibrated`);
     return 0;
   }
@@ -120,24 +162,32 @@ async function runCalibrate(
   // Every backup is on disk before the first device is changed.
   const saved = await mapLimit(metering, DEVICE_CONCURRENCY, async (device) => {
     try {
-      return await createBackup(new TasmotaClient(device.host, client), device);
+      return await createBackup(new TasmotaClient(device.host, client), device, goals);
     } catch (error) {
       fail(device.name, error);
       return undefined;
     }
   });
   const entries = saved.filter((entry): entry is BackupEntry => entry !== undefined);
-  if (entries.length > 0) log(`Backup: ${await writeBackup(options["backup-dir"], entries)}`);
+  if (entries.length > 0) {
+    log(`Backup: ${await writeBackup(options["backup-dir"] ?? "backups", entries)}`);
+  }
 
   await mapLimit(entries, DEVICE_CONCURRENCY, async (entry) => {
     try {
       const device = new TasmotaClient(entry.host, client);
-      const result = await calibrate(device, target, context.verify ?? DEFAULT_VERIFY);
-      if (!result.ok) throw new Error(`reports ${result.after ?? "?"} V instead of ${target} V`);
-      log(
-        `✓ ${entry.name}: ${result.before} V -> ${result.after} V ` +
-          `(VoltageCal ${entry.voltageCal} -> ${result.voltageCal})`,
-      );
+      for (const goal of goals) {
+        const { name, unit, cal } = METRICS[goal.metric];
+        const result = await calibrate(device, goal, context.verify ?? DEFAULT_VERIFY);
+        if (!result.ok) {
+          const after = result.after ?? "?";
+          throw new Error(`reports ${after} ${unit} instead of ${expected(goal)} ${unit}`);
+        }
+        log(
+          `✓ ${entry.name}: ${result.before} ${unit} -> ${result.after} ${unit} ` +
+            `(${name}Cal ${entry[cal]} -> ${result.cal})`,
+        );
+      }
     } catch (error) {
       fail(entry.name, error);
     }
@@ -158,7 +208,10 @@ async function runRestore(
   const results = await mapLimit(entries, DEVICE_CONCURRENCY, async (entry) => {
     try {
       await restore(new TasmotaClient(entry.host, client), entry);
-      log(`✓ ${entry.name}: VoltageCal ${entry.voltageCal}`);
+      const values = Object.values(METRICS)
+        .filter(({ cal }) => entry[cal] !== undefined)
+        .map(({ name, cal }) => `${name}Cal ${entry[cal]}`);
+      log(`✓ ${entry.name}: ${values.join(", ")}`);
       return true;
     } catch (error) {
       log(`x ${entry.name}: ${message(error)}`);
@@ -180,13 +233,18 @@ export async function run(args: string[], context: Context): Promise<number> {
       log(HELP);
       return options.help ? 0 : 2;
     }
-    const target = numberOption("voltage", options.voltage, 100, 260);
+    const goals = goalsOf(options);
     const client: ClientOptions = {
       timeoutMs: numberOption("timeout", options.timeout, 1, 60_000),
       user: env.TASMOTA_USER,
       password: env.TASMOTA_PASSWORD,
     };
 
+    if (options.json && command !== "scan") throw new Error("--json only works with scan");
+    if (command === "mcp" && !file) {
+      await serve(context, { backupDir: options["backup-dir"], timeout: options.timeout });
+      return 0;
+    }
     if (command === "restore") {
       if (!file || rest.length > 0) throw new Error("restore needs exactly one backup file");
       if (options["dry-run"]) throw new Error("--dry-run only works with calibrate");
@@ -196,13 +254,21 @@ export async function run(args: string[], context: Context): Promise<number> {
       throw new Error(`Unknown command: ${positionals.join(" ")}`);
     }
 
-    const { devices, problems } = await findDevices(options, client, log);
+    const warnings: string[] = [];
+    const collect = (line: string) => {
+      if (line.startsWith("! ")) warnings.push(line.slice(2));
+    };
+    const { devices, problems } = await findDevices(options, client, options.json ? collect : log);
     if (command === "scan") {
+      if (options.json) {
+        log(JSON.stringify({ devices, problems: warnings }));
+        return problems > 0 ? 1 : 0;
+      }
       for (const device of devices) log(describe(device));
       log(`${devices.length} device(s) found`);
       return problems > 0 ? 1 : 0;
     }
-    const failed = await runCalibrate(devices, target, options, client, context);
+    const failed = await runCalibrate(devices, goals, options, client, context);
     return failed + problems > 0 ? 1 : 0;
   } catch (error) {
     log(`Error: ${message(error)}`);

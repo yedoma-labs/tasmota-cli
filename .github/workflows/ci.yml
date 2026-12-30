@@ -91,7 +91,7 @@ jobs:
       - name: Test the program
         env:
           TASMOTA_CLI_BIN: dist/tasmota-cli-${{ matrix.name }}${{ matrix.suffix }}
-        run: node --test test/blood.test.ts
+        run: node --test test/blood.test.ts test/features.test.ts
       - uses: actions/upload-artifact@v7
         with:
           name: tasmota-cli-${{ matrix.name }}

@@ -2,13 +2,27 @@ namespace tasmota_cli
 
 const SCAN_CONCURRENCY: u64 = 64
 
+@derive(std.Json)
 pub struct Device {
     host: str
     name: str
     mac: str
     version: str
     /// Measured voltage; `.None` without (single-phase) energy metering.
+    @std.Json(omit_empty: true)
     voltage: Option<f64>
+    /// Ampere.
+    @std.Json(omit_empty: true)
+    current: Option<f64> = .None
+    /// Watt.
+    @std.Json(omit_empty: true)
+    power: Option<f64> = .None
+    /// Energy of today in kWh.
+    @std.Json(omit_empty: true)
+    today: Option<f64> = .None
+    /// Energy since the last reset in kWh.
+    @std.Json(omit_empty: true)
+    total: Option<f64> = .None
 }
 
 pub struct ScanResult {
@@ -28,17 +42,17 @@ priv fn string_field(body: [u8], section: str, key: str) -> str fails { std.json
     std.json.Cursor.new(body).field(section)?.field(key)?.as_str()?
 }
 
-priv fn voltage_field(body: [u8]) -> Option<f64> fails { std.json.Bad } {
-    .Some(std.json.Cursor.new(body).field("StatusSNS")?.field("ENERGY")?.field("Voltage")?.as_f64()?)
+priv fn energy_field(body: [u8], key: str) -> Option<f64> fails { std.json.Bad } {
+    .Some(std.json.Cursor.new(body).field("StatusSNS")?.field("ENERGY")?.field(key)?.as_f64()?)
 }
 
-priv fn voltage_in(body: [u8]) -> Option<f64> {
-    voltage_field(body) ?? .None
+priv fn energy_in(body: [u8], key: str) -> Option<f64> {
+    energy_field(body, key) ?? .None
 }
 
-pub fn read_voltage(host: str, options: ClientOptions) -> Option<f64> needs { Transport } fails { DeviceError } {
+pub fn read_value(host: str, metric: Metric, options: ClientOptions) -> Option<f64> needs { Transport } fails { DeviceError } {
     let body = std.bytes.of_str(run_command(host, "Status 10", options)?)
-    voltage_in(body)
+    energy_in(body, metric_name(metric))
 }
 
 /// Reads a device; `.None` if the host answers but is not a Tasmota device.
@@ -52,7 +66,11 @@ pub fn read_device(host: str, options: ClientOptions) -> Option<Device> needs { 
         name: if name.is_empty() { host.clone() } else { name }
         mac: text_at(body, "StatusNET", "Mac")
         version
-        voltage: voltage_in(body)
+        voltage: energy_in(body, "Voltage")
+        current: energy_in(body, "Current")
+        power: energy_in(body, "Power")
+        today: energy_in(body, "Today")
+        total: energy_in(body, "Total")
     })
 }
 

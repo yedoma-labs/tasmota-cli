@@ -12,6 +12,14 @@ export interface Device {
   version: string;
   /** Measured voltage; undefined without (single-phase) energy metering. */
   voltage: number | undefined;
+  /** Ampere. */
+  current?: number;
+  /** Watt. */
+  power?: number;
+  /** Energy of today in kWh. */
+  today?: number;
+  /** Energy since the last reset in kWh. */
+  total?: number;
 }
 
 export interface ScanResult {
@@ -24,10 +32,16 @@ export interface ScanResult {
 
 const text = (value: unknown): string => (typeof value === "string" ? value : "");
 
-export async function readVoltage(client: TasmotaClient): Promise<number | undefined> {
+const number = (value: unknown): number | undefined =>
+  typeof value === "number" ? value : undefined;
+
+export async function readValue(
+  client: TasmotaClient,
+  field: "voltage" | "current" | "power",
+): Promise<number | undefined> {
   const status = await client.command("Status 10");
-  const voltage = section(section(status, "StatusSNS"), "ENERGY").Voltage;
-  return typeof voltage === "number" ? voltage : undefined;
+  const energy = section(section(status, "StatusSNS"), "ENERGY");
+  return number(energy[`${field[0]?.toUpperCase()}${field.slice(1)}`]);
 }
 
 /** Reads a device; undefined if the host answers but is not a Tasmota device. */
@@ -35,13 +49,17 @@ export async function readDevice(client: TasmotaClient): Promise<Device | undefi
   const status = await client.command("Status 0");
   const version = text(section(status, "StatusFWR").Version);
   if (!version) return undefined;
-  const voltage = section(section(status, "StatusSNS"), "ENERGY").Voltage;
+  const energy = section(section(status, "StatusSNS"), "ENERGY");
   return {
     host: client.host,
     name: text(section(status, "Status").DeviceName) || client.host,
     mac: text(section(status, "StatusNET").Mac),
     version,
-    voltage: typeof voltage === "number" ? voltage : undefined,
+    voltage: number(energy.Voltage),
+    current: number(energy.Current),
+    power: number(energy.Power),
+    today: number(energy.Today),
+    total: number(energy.Total),
   };
 }
 
