@@ -37,7 +37,7 @@ jobs:
     uses: ./.github/workflows/ci.yml
     with:
       version: ${{ needs.version.outputs.version }}
-  # Signs the macOS program with the Developer ID certificate and has Apple notarize it. The secrets belong to the
+  # Signs the macOS programs with the Developer ID certificate and has Apple notarize it. The secrets belong to the
   # environment "release", which only main may use: no other branch and no pull request can read them.
   sign-macos:
     needs: check
@@ -45,11 +45,12 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 45
     steps:
-      # The program that ci.yml built and tested.
+      # The programs that ci.yml built and tested.
       - uses: actions/download-artifact@v8
         with:
-          name: tasmota-cli-macos-arm64
+          pattern: tasmota-cli-macos-*
           path: dist
+          merge-multiple: true
       - name: Import the certificate into a temporary keychain
         env:
           P12_BASE64: ${{ secrets.MACOS_DEVELOPER_ID_P12_BASE64 }}
@@ -68,13 +69,14 @@ jobs:
           rm -f "$RUNNER_TEMP/developer-id.p12"
       - name: Sign
         run: |
-          program=dist/tasmota-cli-macos-arm64
-          codesign --force --options runtime --timestamp --identifier de.yedomalabs.tasmota-cli \
-            --sign "Developer ID Application" --keychain "$RUNNER_TEMP/signing.keychain-db" "$program"
-          codesign --verify --strict "$program"
-          # The hardened runtime must not keep the program from starting.
-          chmod +x "$program"
-          "./$program" --help > /dev/null
+          for program in dist/tasmota-cli-macos-arm64 dist/tasmota-cli-macos-x64; do
+            codesign --force --options runtime --timestamp --identifier de.yedomalabs.tasmota-cli \
+              --sign "Developer ID Application" --keychain "$RUNNER_TEMP/signing.keychain-db" "$program"
+            codesign --verify --strict "$program"
+            chmod +x "$program"
+          done
+          # The hardened runtime must not keep the program from starting. The Intel one is started below.
+          dist/tasmota-cli-macos-arm64 --help > /dev/null
       - name: Notarize
         env:
           KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_KEY_BASE64 }}
@@ -83,7 +85,7 @@ jobs:
         run: |
           key="$RUNNER_TEMP/AuthKey.p8"
           (umask 077; printf '%s' "$KEY_BASE64" | base64 --decode > "$key")
-          ditto -c -k dist/tasmota-cli-macos-arm64 "$RUNNER_TEMP/program.zip"
+          ditto -c -k dist "$RUNNER_TEMP/program.zip"
           result="$RUNNER_TEMP/notarization.json"
           xcrun notarytool submit "$RUNNER_TEMP/program.zip" --key "$key" --key-id "$KEY_ID" --issuer "$ISSUER_ID" \
             --wait --timeout 30m --output-format json | tee "$result"
@@ -94,7 +96,9 @@ jobs:
             exit 1
           fi
           # A single program cannot carry the ticket; Gatekeeper fetches it on the first start.
-          codesign --verify --strict --check-notarization --test-requirement="=notarized" dist/tasmota-cli-macos-arm64
+          for program in dist/tasmota-cli-macos-arm64 dist/tasmota-cli-macos-x64; do
+            codesign --verify --strict --check-notarization --test-requirement="=notarized" "$program"
+          done
       - name: Delete the keychain and keys
         if: always()
         run: |
@@ -103,11 +107,21 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: signed-macos
-          path: dist/tasmota-cli-macos-arm64
+          path: dist/tasmota-cli-macos-*
           if-no-files-found: error
+  verify-intel:
+    needs: sign-macos
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: signed-macos
+          path: dist
+      - run: chmod +x dist/tasmota-cli-macos-x64 && dist/tasmota-cli-macos-x64 --version
+
   # Creates a release only if there are releasable commits (feat, fix, perf, breaking changes) since the last tag.
   release:
-    needs: [version, check, sign-macos]
+    needs: [version, check, sign-macos, verify-intel]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -131,14 +145,14 @@ jobs:
           pattern: tasmota-cli-*
           path: dist
           merge-multiple: true
-      # Replaces the unsigned macOS program with the signed one.
+      # Replaces the unsigned macOS programs with the signed ones.
       - uses: actions/download-artifact@v8
         with:
           name: signed-macos
           path: dist
       - name: Write checksums
         working-directory: dist
-        run: sha256sum tasmota-cli.mjs tasmota-cli-linux-x64 tasmota-cli-linux-arm64 tasmota-cli-macos-arm64 tasmota-cli-windows-x64.exe > SHA256SUMS
+        run: sha256sum tasmota-cli.mjs tasmota-cli-linux-x64 tasmota-cli-linux-arm64 tasmota-cli-macos-arm64 tasmota-cli-macos-x64 tasmota-cli-windows-x64.exe > SHA256SUMS
       # The programs carry the version from the first job; publishing them under another one would be wrong.
       - name: Check that the version has not changed
         run: test "$(node scripts/next-version.mjs)" = "$EXPECTED"

@@ -55,6 +55,7 @@ brew upgrade tasmota-cli   # later
 | Linux x86-64                                                         | `tasmota-cli-linux-x64`       |
 | Linux arm64, including Raspberry Pi 3 and later with a 64-bit system | `tasmota-cli-linux-arm64`     |
 | macOS 15 or later on Apple Silicon                                   | `tasmota-cli-macos-arm64`     |
+| macOS 15 or later on Intel                                           | `tasmota-cli-macos-x64`       |
 | Windows 10 or 11, x86-64 (experimental)                              | `tasmota-cli-windows-x64.exe` |
 
 ```sh
@@ -63,9 +64,9 @@ chmod +x tasmota-cli-linux-x64
 ./tasmota-cli-linux-x64 --help
 ```
 
-`SHA256SUMS` lists the checksums. The macOS program is signed with a Developer ID and notarized by Apple; macOS checks that online the first time it starts.
+`SHA256SUMS` lists the checksums. The macOS programs are signed with a Developer ID and notarized by Apple; macOS checks that online the first time they start.
 
-**Node 24 or later** runs the single file `tasmota-cli.mjs`, for example on Intel Macs:
+**Node 24 or later** runs the single file `tasmota-cli.mjs`, for example on Macs with a system older than macOS 15:
 
 ```sh
 curl -fLO https://github.com/yedoma-labs/tasmota-cli/releases/latest/download/tasmota-cli.mjs
