@@ -69,6 +69,16 @@ for (const target of targets) {
   const textOf = (response: { result: { content: { text: string }[] } }): string =>
     response.result.content[0]?.text ?? "";
 
+  test(`${target.label}: --version and mcp report the same version`, async (t) => {
+    // The release build sets EXPECTED_VERSION to the version it has written into the sources.
+    const expected = process.env.EXPECTED_VERSION || "0.0.0-development";
+    const { code, stdout, output } = await run(["--version"]);
+    assert.equal(code, 0, output);
+    assert.equal(stdout.trim(), `tasmota-cli ${expected}`);
+    const replies = await mcp(await tempDir(t), hello);
+    assert.equal(replies.get("hello").result.serverInfo.version, expected);
+  });
+
   test(`${target.label}: scan --json prints devices and readings`, async (t) => {
     const plug = await fakeTasmota(t, { current: 0.2, power: 40 });
     const { code, stdout, output } = await run(["scan", "--json", "--host", plug.host]);

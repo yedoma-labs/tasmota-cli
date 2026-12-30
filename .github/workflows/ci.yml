@@ -3,8 +3,16 @@ on:
   pull_request:
   # Called by release.yml for every push to main.
   workflow_call:
+    inputs:
+      version:
+        description: Version of the coming release, written into the programs
+        type: string
+        default: ""
 permissions:
   contents: read
+env:
+  # Without a coming release a placeholder is written, so that writing the version is tested on every run.
+  EXPECTED_VERSION: ${{ inputs.version || '0.0.0' }}
 jobs:
   check:
     runs-on: ubuntu-latest
@@ -19,6 +27,7 @@ jobs:
           node-version: ${{ matrix.node }}
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - run: scripts/set-version.sh "$EXPECTED_VERSION"
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm test
@@ -74,6 +83,8 @@ jobs:
           Invoke-WebRequest "https://raw.githubusercontent.com/anomalyco/blood/v$env:BLOOD_VERSION/tools/install/install.ps1" -OutFile $script
           & $script -Version $env:BLOOD_VERSION
           "$env:LOCALAPPDATA\Programs\Blood\bin" >> $env:GITHUB_PATH
+      - run: scripts/set-version.sh "$EXPECTED_VERSION"
+        shell: bash
       - run: blood pkg fetch
         working-directory: blood
       - run: blood check

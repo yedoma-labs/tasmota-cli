@@ -7,8 +7,36 @@ permissions:
 concurrency:
   group: release
 jobs:
+  # The version that the release will get, known before the programs are built so that they can report it.
+  version:
+    runs-on: ubuntu-latest
+    permissions:
+      # The dry run of semantic-release checks that it may push tags.
+      contents: write
+    outputs:
+      version: ${{ steps.next.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+      - run: pnpm install --frozen-lockfile
+      - id: next
+        run: |
+          version=$(node scripts/next-version.mjs)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Next version: ${version:-none}"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
   check:
+    needs: version
     uses: ./.github/workflows/ci.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
   # Signs the macOS program with the Developer ID certificate and has Apple notarize it. The secrets belong to the
   # environment "release", which only main may use: no other branch and no pull request can read them.
   sign-macos:
@@ -79,7 +107,7 @@ jobs:
           if-no-files-found: error
   # Creates a release only if there are releasable commits (feat, fix, perf, breaking changes) since the last tag.
   release:
-    needs: [check, sign-macos]
+    needs: [version, check, sign-macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -93,6 +121,9 @@ jobs:
         with:
           node-version: 26
       - run: pnpm install --frozen-lockfile
+      - run: scripts/set-version.sh "${VERSION:-0.0.0}"
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
       - run: pnpm build
       # The programs that the check job built and tested.
       - uses: actions/download-artifact@v8
@@ -108,6 +139,12 @@ jobs:
       - name: Write checksums
         working-directory: dist
         run: sha256sum tasmota-cli.mjs tasmota-cli-linux-x64 tasmota-cli-linux-arm64 tasmota-cli-macos-arm64 tasmota-cli-windows-x64.exe > SHA256SUMS
+      # The programs carry the version from the first job; publishing them under another one would be wrong.
+      - name: Check that the version has not changed
+        run: test "$(node scripts/next-version.mjs)" = "$EXPECTED"
+        env:
+          EXPECTED: ${{ needs.version.outputs.version }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - run: pnpm run release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

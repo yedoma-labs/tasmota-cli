@@ -4,12 +4,12 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { type Context, run } from "./app.ts";
+import { VERSION } from "./version.ts";
 
 const MODERN = "2026-07-28";
 const HANDSHAKE = ["2025-11-25", "2025-06-18"];
 const META_VERSION = "io.modelcontextprotocol/protocolVersion";
-/** Version of the tool interface, not of the program. */
-const SERVER = { name: "tasmota-cli", version: "1.0.0" };
+const SERVER = { name: "tasmota-cli", version: VERSION };
 
 type Json = Record<string, unknown>;
 

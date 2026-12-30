@@ -1,0 +1,4 @@
+namespace tasmota_cli
+
+/// The release build writes the version of the coming release here (scripts/set-version.sh).
+const VERSION: str = "0.0.0-development"

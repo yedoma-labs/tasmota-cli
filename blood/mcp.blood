@@ -1,9 +1,6 @@
 // Model Context Protocol server on stdio. The tools run the CLI commands, so both behave the same.
 namespace tasmota_cli
 
-/// Version of the tool interface, not of the program.
-const TOOLS_VERSION: str = "1.0.0"
-
 const HOSTS_SCHEMA: str = r#"{"type":"array","items":{"type":"string"},"minItems":1,"description":"Private IPv4 addresses of the devices; without it the network is searched"}"#
 const EXCLUDE_SCHEMA: str = r#"{"type":"array","items":{"type":"string"},"minItems":1,"description":"Addresses to skip"}"#
 const SUBNET_SCHEMA: str = r#"{"type":"string","description":"Private network such as 192.168.1.0/24; default: the network of this machine"}"#
@@ -104,6 +101,7 @@ priv fn defaults(command: str, base: Args, dir: str) -> Args {
         host: []
         exclude: []
         dry_run: false
+        version: false
         backup_dir: .Some(dir.clone())
         timeout: base.timeout.clone()
     }
@@ -270,7 +268,7 @@ priv fn default_backup_dir() -> str needs { std.sys.Env } {
 pub fn serve(base: Args) -> u8 needs { Transport, std.tasks.Tasks, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } {
     let dir = base.backup_dir.clone() ?? default_backup_dir()
     try {
-        let session = mcp.Session.new(mcp.Session.Config.new("tasmota-cli", TOOLS_VERSION.clone()), catalog()?)?
+        let session = mcp.Session.new(mcp.Session.Config.new("tasmota-cli", VERSION.clone()), catalog()?)?
         let runner = mcp.stdio.Runner.new()
         while runner.next(mut session)? is .Some(event) {
             match move event {
