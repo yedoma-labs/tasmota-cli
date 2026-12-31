@@ -5,7 +5,7 @@
 **Find your [Tasmota](https://tasmota.github.io/docs/) devices, make their energy readings right and keep them up to date.**
 From the terminal, from scripts, or from your AI agent.
 
-[![status](https://github.com/yedoma-labs/tasmota-cli/actions/workflows/release.yml/badge.svg?branch=main)](https://github.com/yedoma-labs/tasmota-cli/actions/workflows/release.yml)
+[![status](https://github.com/yedoma-labs/tasmota-cli/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/yedoma-labs/tasmota-cli/actions/workflows/ci.yml)
 [![release](https://img.shields.io/github/v/release/yedoma-labs/tasmota-cli)](https://github.com/yedoma-labs/tasmota-cli/releases/latest)
 [![brew](https://img.shields.io/badge/dynamic/regex?url=https%3A%2F%2Fraw.githubusercontent.com%2Fyedoma-labs%2Fhomebrew-tap%2Fmain%2FFormula%2Ftasmota-cli.rb&search=download%2Fv(%5B0-9.%5D%2B)&replace=%241&prefix=v&label=brew&logo=homebrew&logoColor=white&color=FBB040)](https://github.com/yedoma-labs/homebrew-tap)
 [![MCP](https://img.shields.io/badge/MCP-server-6E56CF)](docs/mcp.md)
@@ -262,7 +262,13 @@ TASMOTA_CLI_BIN=dist/tasmota-cli node --test test/blood.test.ts test/features.te
 
 Blood is in early pre-alpha without backward compatibility, so the compiler version is pinned in `blood/package.blood` and in the CI workflow. Change both together. A change in behaviour belongs in both versions and their tests.
 
-Commits follow [Conventional Commits](https://www.conventionalcommits.org). Every push to `main` that passes the checks is released automatically: `fix` and `perf` raise the patch version, `feat` the minor version and breaking changes the major version. The next version is computed before building, so that the programs report it with `--version`.
+Commits follow [Conventional Commits](https://www.conventionalcommits.org). A version tag on `main` starts a release, a push to `main` alone does not:
+
+```sh
+git tag v2.6.0 && git push origin v2.6.0
+```
+
+`fix` and `perf` raise the patch version, `feat` the minor version and breaking changes the major version. The version is written into the programs before they are built, so that they report it with `--version`.
 
 ## License
 

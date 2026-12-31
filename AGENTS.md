@@ -7,7 +7,7 @@
 
 ## Rules
 
-- Commits follow Conventional Commits. A push to `main` releases automatically: `fix`/`perf` patch, `feat` minor, breaking changes major.
+- Commits follow Conventional Commits. A push to `main` releases nothing. A version tag on `main` does, such as `git tag v2.6.0 && git push origin v2.6.0`: `fix`/`perf` raise the patch version, `feat` the minor version, breaking changes the major version.
 - Never commit backups, passwords, IP or MAC addresses of real devices.
 - `src/version.ts` and `blood/version.blood` stay at `0.0.0-development`; the builds write the real version with `scripts/set-version.sh`.
 - `upgrade` saves the configuration first, goes one device at a time and stops at the first failure. Configuration dumps hold passwords: never commit or print them.
