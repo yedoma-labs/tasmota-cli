@@ -1,44 +1,36 @@
+# Builds, signs and publishes the programs for a version tag such as v2.6.0. A push to main releases nothing.
 name: release
 on:
   push:
-    branches: [main]
+    tags: ["v*"]
 permissions:
   contents: read
 concurrency:
   group: release
 jobs:
-  # The version that the release will get, known before the programs are built so that they can report it.
+  # The version comes from the tag, which has to lie on main.
   version:
     runs-on: ubuntu-latest
-    permissions:
-      # The dry run of semantic-release checks that it may push tags.
-      contents: write
     outputs:
-      version: ${{ steps.next.outputs.version }}
+      version: ${{ steps.tag.outputs.version }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 26
-      - run: pnpm install --frozen-lockfile
-      - id: next
+      - id: tag
         run: |
-          version=$(node scripts/next-version.mjs)
+          version="${GITHUB_REF_NAME#v}"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "not a version tag: $GITHUB_REF_NAME" >&2; exit 1; }
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "$GITHUB_REF_NAME is not on main" >&2; exit 1; }
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "Next version: ${version:-none}"
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
   check:
     needs: version
     uses: ./.github/workflows/ci.yml
     with:
       version: ${{ needs.version.outputs.version }}
   # Signs the macOS programs with the Developer ID certificate and has Apple notarize it. The secrets belong to the
-  # environment "release", which only main may use: no other branch and no pull request can read them.
+  # environment "release", which only version tags may use: no branch and no pull request can read them.
   sign-macos:
     needs: check
     environment: release
@@ -119,7 +111,6 @@ jobs:
           path: dist
       - run: chmod +x dist/tasmota-cli-macos-x64 && dist/tasmota-cli-macos-x64 --version
 
-  # Creates a release only if there are releasable commits (feat, fix, perf, breaking changes) since the last tag.
   release:
     needs: [version, check, sign-macos, verify-intel]
     runs-on: ubuntu-latest
@@ -128,14 +119,13 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 0
           persist-credentials: false
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
         with:
           node-version: 26
       - run: pnpm install --frozen-lockfile
-      - run: scripts/set-version.sh "${VERSION:-0.0.0}"
+      - run: scripts/set-version.sh "$VERSION"
         env:
           VERSION: ${{ needs.version.outputs.version }}
       - run: pnpm build
@@ -153,12 +143,16 @@ jobs:
       - name: Write checksums
         working-directory: dist
         run: sha256sum tasmota-cli.mjs tasmota-cli-linux-x64 tasmota-cli-linux-arm64 tasmota-cli-macos-arm64 tasmota-cli-macos-x64 tasmota-cli-windows-x64.exe > SHA256SUMS
-      # The programs carry the version from the first job; publishing them under another one would be wrong.
-      - name: Check that the version has not changed
-        run: test "$(node scripts/next-version.mjs)" = "$EXPECTED"
+      - name: Publish
+        working-directory: dist
         env:
-          EXPECTED: ${{ needs.version.outputs.version }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      - run: pnpm run release
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" --generate-notes \
+            "tasmota-cli-linux-x64#tasmota-cli-linux-x64 (Linux x86-64)" \
+            "tasmota-cli-linux-arm64#tasmota-cli-linux-arm64 (Linux arm64)" \
+            "tasmota-cli-macos-arm64#tasmota-cli-macos-arm64 (macOS, Apple Silicon)" \
+            "tasmota-cli-macos-x64#tasmota-cli-macos-x64 (macOS, Intel)" \
+            "tasmota-cli-windows-x64.exe#tasmota-cli-windows-x64.exe (Windows x86-64)" \
+            "tasmota-cli.mjs#tasmota-cli.mjs (requires Node 24+)" \
+            SHA256SUMS

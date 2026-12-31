@@ -1,7 +1,9 @@
 name: ci
 on:
   pull_request:
-  # Called by release.yml for every push to main.
+  push:
+    branches: [main]
+  # Called by release.yml for a version tag.
   workflow_call:
     inputs:
       version:
